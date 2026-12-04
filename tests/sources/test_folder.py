@@ -11,6 +11,8 @@ from kubsat_viewer.core.events import Event, ItemAdded, SourceError
 from kubsat_viewer.core.models import Photo, PhotoMeta
 from kubsat_viewer.decoders import registry as decoder_registry
 from kubsat_viewer.decoders.base import DecodedImage
+from tests.vc0706.conftest import make_jpeg
+from vc0706.testing import make_stream
 from kubsat_viewer.sources import folder as folder_module
 from kubsat_viewer.sources.base import SourceOpenError
 from kubsat_viewer.sources.folder import FolderSource
@@ -220,6 +222,25 @@ def test_unknown_files_are_skipped_silently(tmp_path: Path) -> None:
     (tmp_path / "log.txt").write_text("hello", encoding="utf-8")
     (tmp_path / "meta.json").write_text("{}", encoding="utf-8")
     assert scan(tmp_path) == ([], [])
+
+
+def test_vc0706_stream_is_found_and_assembled(tmp_path: Path) -> None:
+    jpeg = make_jpeg(5)
+    stream = make_stream(jpeg)
+    (tmp_path / "photos").mkdir()
+    (tmp_path / "photos" / "0007.vc0706").write_bytes(stream)
+    cut = stream[: len(stream) * 6 // 10]
+    (tmp_path / "0008.vc0706").write_bytes(cut)
+    meta = {"target": "moon", "transfer": {"bytes_expected": len(jpeg)}}
+    (tmp_path / "0008.json").write_text(json.dumps(meta), encoding="utf-8")
+    photos, errors = scan(tmp_path)
+    assert errors == []
+    by_id = {p.id: p for p in photos}
+    full, partial = by_id["photos/0007.vc0706"], by_id["0008.vc0706"]
+    assert full.is_complete and full.completeness == 1.0 and full.jpeg == jpeg
+    assert partial.meta.target == "moon" and not partial.is_complete
+    assert partial.completeness is not None and 0.5 < partial.completeness < 0.7
+    assert partial.jpeg is not None and partial.chunk_map == ((0, len(partial.jpeg)),)
 
 
 def test_photo_gets_decoder_results(tmp_path: Path) -> None:

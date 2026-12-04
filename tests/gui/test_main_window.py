@@ -39,11 +39,11 @@ def test_window_opens_with_photo_tab(window: MainWindow) -> None:
 
 def test_sample_session_loads(qtbot: QtBot, window: MainWindow, sample_session: Path) -> None:
     mode = load(qtbot, window, sample_session)
-    assert mode.model.rowCount() == 12
-    qtbot.waitUntil(lambda: "Снимков: 12" in mode.summary_panel.label.text())
-    assert "частичных: 1" in mode.summary_panel.label.text()
+    assert mode.model.rowCount() == 14
+    qtbot.waitUntil(lambda: "Снимков: 14" in mode.summary_panel.label.text())
+    assert "частичных: 2" in mode.summary_panel.label.text()
     assert mode.summary_panel.table.rowCount() == 4
-    qtbot.waitUntil(lambda: window.count_label.text() == "Снимков: 12")
+    qtbot.waitUntil(lambda: window.count_label.text() == "Снимков: 14")
     assert "готово" in window.source_label.text()
     assert window.settings.last_folder == sample_session
 
@@ -67,13 +67,32 @@ def test_selecting_photo_shows_metadata_and_image(
     qtbot.waitUntil(lambda: window.images.cached("photos/img_0007.jpg", FULL) is not None)
 
 
+def test_vc0706_frames_show_image_and_transfer_map(
+    qtbot: QtBot, window: MainWindow, sample_session: Path
+) -> None:
+    mode = load(qtbot, window, sample_session)
+    window.show()
+
+    assert mode.select("photos/img_0012.vc0706")  # complete stream
+    qtbot.waitUntil(lambda: mode.viewer.has_image, timeout=5000)
+    assert mode.chunk_bar.isHidden()
+    assert mode.meta_panel.rows()["Снимок"]["Статус"] == "полный · ⚠ 2"
+
+    assert mode.select("photos/img_0013.vc0706")  # cut at ~60 %
+    assert not mode.chunk_bar.isHidden()
+    text = mode.chunk_bar.label.text()
+    assert text.startswith("Принято 6") and "из" in text and "байт" in text
+    assert mode.meta_panel.rows()["Снимок"]["Статус"].startswith("частичный 6")
+    qtbot.waitUntil(lambda: window.images.cached("photos/img_0013.vc0706", FULL) is not None)
+
+
 def test_target_filter(qtbot: QtBot, window: MainWindow, sample_session: Path) -> None:
     mode = load(qtbot, window, sample_session)
     qtbot.waitUntil(lambda: mode.target_combo.count() == 5)
     mode.target_combo.setCurrentText("nebula_1")
-    assert mode.proxy.rowCount() == 3
+    assert mode.proxy.rowCount() == 4  # 0, 4, 8, 12
     mode.target_combo.setCurrentIndex(0)
-    assert mode.proxy.rowCount() == 12
+    assert mode.proxy.rowCount() == 14
 
 
 def test_export_csv(
@@ -90,4 +109,4 @@ def test_export_csv(
     )
     assert window.export_summary() == out
     with out.open(encoding="utf-8-sig", newline="") as fh:
-        assert len(list(csv.DictReader(fh))) == 12
+        assert len(list(csv.DictReader(fh))) == 14

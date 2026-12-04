@@ -29,7 +29,15 @@ uv run python tools/make_sample_session.py samples/demo   # тестовая с�
 uv run kubsat-viewer samples/demo                          # открыть её
 uv run kubsat-viewer --help
 uv run python -m kubsat_viewer                             # то же, что kubsat-viewer
+uv run vc0706-decode samples/demo/photos/img_0013.vc0706 --json   # декодер камеры отдельно
 ```
+
+Сессия может содержать не только `*.jpg`, но и сырые потоки камеры `*.vc0706` (байты с UART
+вместе с обрамлением ответов). Путь такого файла:
+`*.vc0706 → folder → decoders.registry → vc0706_adapter → vc0706.decode → Photo`.
+Пакет `vc0706` и его команду можно использовать без просмотрщика — см.
+[vc0706/README.md](vc0706/README.md). Коды выхода `vc0706-decode`: 0 — полный кадр,
+1 — частичный (файл записан), 2 — ошибка входа.
 
 Ключи: `--source folder` — тип источника, `-v` — подробный лог в консоль, `--version`.
 Лог всегда пишется в файл в каталоге логов пользователя (на Windows —

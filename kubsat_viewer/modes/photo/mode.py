@@ -24,6 +24,7 @@ from kubsat_viewer.app.images import FULL, THUMB_SIZE
 from kubsat_viewer.core.analysis import summarize
 from kubsat_viewer.core.models import DataKind, Photo
 from kubsat_viewer.modes.base import ModeContext
+from kubsat_viewer.modes.photo.chunkbar import ChunkMapBar
 from kubsat_viewer.modes.photo.model import IdRole, PhotoListModel, TargetFilterProxy
 from kubsat_viewer.modes.photo.panels import MetaPanel, SummaryPanel
 from kubsat_viewer.modes.photo.viewer import ImageView
@@ -58,6 +59,7 @@ class PhotoMode:
         one_button = QPushButton("1:1")
         one_button.clicked.connect(self.viewer.actual_size)
         self.meta_panel = MetaPanel()
+        self.chunk_bar = ChunkMapBar()
         self.summary_panel = SummaryPanel()
         self.summary_panel.export_requested.connect(self._export)
 
@@ -78,6 +80,7 @@ class PhotoMode:
         buttons.addWidget(fit_button)
         buttons.addWidget(one_button)
         center_layout.addWidget(self.viewer, 1)
+        center_layout.addWidget(self.chunk_bar)
         center_layout.addLayout(buttons)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -162,6 +165,7 @@ class PhotoMode:
     def _show_current(self) -> None:
         photo = self.current_photo
         self.meta_panel.show_photo(photo)
+        self.chunk_bar.show_photo(photo)
         if photo is None:
             self.viewer.show_message(
                 "Выберите снимок"

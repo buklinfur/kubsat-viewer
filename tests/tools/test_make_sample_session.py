@@ -26,7 +26,7 @@ def test_sample_session_covers_contract_cases(tmp_path: Path) -> None:
     assert gen.main([str(tmp_path / "s")]) == 0
     store = load(tmp_path / "s")
     photos = {p.id: p for p in store.items(DataKind.PHOTO)}
-    assert len(photos) == 12
+    assert len(photos) == 14
 
     assert photos["img_0003.jpg"].meta.taken_at is None  # no JSON
     assert photos["img_0003.jpg"].warnings == ()
@@ -41,9 +41,17 @@ def test_sample_session_covers_contract_cases(tmp_path: Path) -> None:
     assert bad.meta.taken_at is not None  # naive time accepted as local
     assert "photos/img_0011.JPEG" in photos
 
+    full = photos["photos/img_0012.vc0706"]
+    assert full.is_complete and full.completeness == 1.0 and full.jpeg is not None
+    assert full.jpeg.startswith(b"\xff\xd8") and full.jpeg.endswith(b"\xff\xd9")
+    cut = photos["photos/img_0013.vc0706"]
+    assert not cut.is_complete and cut.completeness is not None
+    assert 0.5 < cut.completeness < 0.7
+    assert cut.chunk_map == ((0, len(cut.jpeg or b"")),)
+
     summary = summarize(store.items(DataKind.PHOTO))
-    assert summary.partial == 1
-    assert summary.with_position == 10
+    assert summary.partial == 2
+    assert summary.with_position == 12
     assert summary.targets == len(gen.TARGETS)
 
 

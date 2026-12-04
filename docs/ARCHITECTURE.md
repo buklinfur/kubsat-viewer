@@ -9,7 +9,9 @@ flowchart TD
     ui --> modes
     app["app<br/>Qt-клей: мост, потоки, картинки, настройки"] --> sources
     sources["sources<br/>«откуда байты»: Source, реестр, folder"] --> decoders
-    decoders["decoders<br/>«что за байты»: Decoder, реестр, jpeg"] --> core
+    decoders["decoders<br/>«что за байты»: Decoder, реестр, jpeg, адаптер vc0706"] --> core
+    decoders -. "только vc0706_adapter.py" .-> vc0706
+    vc0706["vc0706<br/>отдельный пакет, только stdlib"]
     sources --> core
     app --> core
     modes --> core
@@ -24,6 +26,9 @@ flowchart TD
 - Две оси расширения (D-014): **источник** отвечает, откуда байты (папка, позже поток),
   **декодер** — что это за байты (готовый JPEG, позже сырой поток камеры). Источник выбирает
   декодер через `decoders.registry` и сам форматов не разбирает.
+- Пакет `vc0706` (D-016) лежит рядом с `kubsat_viewer`, не импортирует его и сторонние
+  библиотеки, имеет свою команду `vc0706-decode`. В приложении о нём знает только
+  `decoders/vc0706_adapter.py`.
 - `cli.py` — точка сборки: знает все слои, но новые источники, декодеры и режимы в него не
   вписываются — он берёт их из реестров (D-006).
 
@@ -37,6 +42,7 @@ flowchart TD
 | `decoders/base.py` | Протокол `Decoder`, результат `DecodedImage` (JPEG, полнота, карта докачки, пропуски) |
 | `decoders/registry.py` | Реестр декодеров: сначала сигнатура, затем расширение |
 | `decoders/jpeg.py` | Готовый JPEG: полнота по `transfer` или маркерам FFD8…FFD9 |
+| `decoders/vc0706_adapter.py` | Адаптер пакета `vc0706`: `*.vc0706` → `DecodedImage` |
 | `core/store.py` | `SessionStore` — единственное состояние сессии, подписка на изменения |
 | `core/analysis.py` | Сводка по снимкам и экспорт в CSV |
 | `sources/base.py` | Протокол `Source` и `SourceOpenError` |
@@ -53,8 +59,13 @@ flowchart TD
 | `modes/photo/model.py` | `PhotoListModel` поверх store и `TargetFilterProxy` (фильтр по цели) |
 | `modes/photo/viewer.py` | `ImageView` — просмотр с зумом колесом, «вписать», 1:1 |
 | `modes/photo/panels.py` | Панель метаданных и панель сводки |
+| `modes/photo/chunkbar.py` | Полоса «карта докачки» под кадром: принято, не принято, пропуски |
 | `ui/main_window.py` | Главное окно: меню, вкладки режимов, строка статуса |
 | `cli.py` | Разбор аргументов, логирование, запуск GUI |
+| `vc0706/frames.py` | Разбор потока UART на ответы READ_FBUF (ложные заголовки, эхо, мусор) |
+| `vc0706/assembler.py` | `Assembler`, `DecodeResult`, `InputFormat`: сборка кадра, полнота, пропуски |
+| `vc0706/api.py`, `vc0706/cli.py` | `decode()` одним вызовом и команда `vc0706-decode` |
+| `vc0706/testing.py` | Генератор синтетических потоков для тестов и `tools/` |
 | `exit_codes.py` | Коды выхода |
 | `logging_setup.py` | Лог в файл (`platformdirs`) и в консоль при `-v` |
 
@@ -99,6 +110,25 @@ GUI-поток делает мост; store меняется только там
 кадр, тот берёт `Photo.jpeg` (если декодер собрал JPEG из другого формата) или файл
 `Photo.path` (D-015) и декодирует в `QThreadPool` и шлёт `ready(id, size, QImage)`; при `item_updated`
 кэш этого снимка сбрасывается.
+
+## Путь снимка из сырого потока камеры
+
+```mermaid
+flowchart LR
+    F["photos/0007.vc0706<br/>+ 0007.json"] --> S["FolderSource<br/>голова 16 байт"]
+    S --> R["decoders.registry.find<br/>сигнатура 76 ?? 32 00 00 / .vc0706"]
+    R --> A["vc0706_adapter<br/>expected_length = transfer.bytes_expected"]
+    A --> V["vc0706.decode<br/>срезка обрамления, сборка, пропуски"]
+    V --> A
+    A --> P["Photo<br/>jpeg = собранные байты, chunk_map, gaps"]
+    P --> B["ItemAdded → store"]
+    B --> L["ImageLoader<br/>декодирует Photo.jpeg"]
+    B --> M["режим «Фото»<br/>кадр + карта докачки"]
+```
+
+Источник и загрузчик картинок формата не знают: первый спрашивает реестр, второй берёт байты
+из `Photo.jpeg`. Живой источник (0.4) будет кормить те же байты в `vc0706.Assembler` по мере
+прихода пакетов и слать `ItemUpdated`.
 
 ## Как подключится живой источник
 

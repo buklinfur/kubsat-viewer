@@ -1,6 +1,6 @@
 """Generate a demo session folder that exercises every rule of docs/DATA_CONTRACT.md.
 
-Usage: python tools/make_sample_session.py samples/demo [--count 12]
+Usage: python tools/make_sample_session.py samples/demo [--count 14]
 
 Output is deterministic for a given count. The session contains (indices of photos):
 - 3:  no JSON file;
@@ -9,6 +9,9 @@ Output is deterministic for a given count. The session contains (indices of phot
 - 9:  unknown fields (``sensors.gyro``, ``radio.*``);
 - 10: a field of the wrong type and a ``taken_at`` without a time zone;
 - 11: upper-case ``.JPEG`` extension;
+- 12: raw VC0706 camera stream (``.vc0706``), complete, with command echoes between
+      responses and a little noise before the first one;
+- 13: raw VC0706 stream cut at about 60 %;
 - photos with index >= count // 2 go into the ``photos/`` subfolder.
 """
 
@@ -27,6 +30,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from kubsat_viewer import exit_codes
+from vc0706.testing import make_stream
+
 log = logging.getLogger("make_sample_session")
 
 TARGETS = ("nebula_1", "nebula_2", "nebula_3", "earth_limb")
@@ -34,6 +40,9 @@ START = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone(timedelta(hours=7)))
 SIZE = (640, 480)
 
 NO_JSON, BROKEN_JSON, TRUNCATED, UNKNOWN_FIELDS, BAD_TYPES, UPPER_EXT = 3, 5, 7, 9, 10, 11
+VC0706_FULL, VC0706_CUT = 12, 13
+MIN_COUNT = VC0706_CUT + 1
+BOOT_NOISE = b"VC0703 1.00\r\nCtrl infr exist\r\n"  # what the camera prints on power-up
 
 
 def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -68,7 +77,7 @@ def render_jpeg(index: int, target: str, taken_at: datetime, rng: random.Random)
     return buffer.getvalue()
 
 
-def make_session(root: Path, count: int = 12) -> list[Path]:
+def make_session(root: Path, count: int = MIN_COUNT) -> list[Path]:
     """Create the session under ``root`` and return the JPEG paths in index order."""
     rng = random.Random(20261204)
     photos_dir = root / "photos"
@@ -79,7 +88,7 @@ def make_session(root: Path, count: int = 12) -> list[Path]:
         target = TARGETS[i % len(TARGETS)]
         taken_at = START + timedelta(seconds=90 * i)
         directory = photos_dir if i >= count // 2 else root
-        ext = ".JPEG" if i == UPPER_EXT else ".jpg"
+        ext = {UPPER_EXT: ".JPEG", VC0706_FULL: ".vc0706", VC0706_CUT: ".vc0706"}.get(i, ".jpg")
         jpeg_path = directory / f"img_{i:04d}{ext}"
         data = render_jpeg(i, target, taken_at, rng)
 
@@ -115,6 +124,13 @@ def make_session(root: Path, count: int = 12) -> list[Path]:
             sensors["wheel_rpm"] = "fast"
             meta["taken_at"] = taken_at.replace(tzinfo=None).isoformat()
 
+        if i in (VC0706_FULL, VC0706_CUT):
+            # The radio team records raw UART bytes; transfer knows only the frame length.
+            meta["transfer"] = {"bytes_expected": len(data)}
+            data = BOOT_NOISE + make_stream(data, seed=i)
+            if i == VC0706_CUT:
+                data = data[: len(data) * 6 // 10]
+
         jpeg_path.write_bytes(data)
         json_path = jpeg_path.with_suffix(".json")
         if i == BROKEN_JSON:
@@ -128,13 +144,13 @@ def make_session(root: Path, count: int = 12) -> list[Path]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("folder", type=Path, help="where to create the session")
-    parser.add_argument("--count", type=int, default=12, help="number of photos (min 12)")
+    parser.add_argument("--count", type=int, default=MIN_COUNT, help=f"photos (min {MIN_COUNT})")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    count = max(args.count, UPPER_EXT + 1)
+    count = max(args.count, MIN_COUNT)
     jpegs = make_session(args.folder, count)
     log.info("Created %d photos in %s", len(jpegs), args.folder.resolve())
-    return 0
+    return exit_codes.SUCCESS
 
 
 if __name__ == "__main__":

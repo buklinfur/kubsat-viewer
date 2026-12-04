@@ -10,6 +10,7 @@ from pathlib import Path
 
 from kubsat_viewer.decoders.base import Decoder
 from kubsat_viewer.decoders.jpeg import JpegDecoder
+from kubsat_viewer.decoders.vc0706_adapter import Vc0706Decoder
 
 _decoders: list[Decoder] = []
 
@@ -38,3 +39,4 @@ def available() -> list[str]:
 
 # --- built-in decoders ---------------------------------------------------------------------
 register(JpegDecoder())
+register(Vc0706Decoder())
