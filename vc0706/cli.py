@@ -1,4 +1,4 @@
-"""``vc0706-decode``: assemble a JPEG from a raw VC0706 recording, without the viewer.
+"""``vc0706-decode``: assemble a JPEG from a VC0706 recording (OFFSETS or raw UART).
 
 Invariants: exit codes come only from ``vc0706.exit_codes``; the output file is written for
 complete and partial frames alike and never over the input; ``--json`` prints exactly one
@@ -16,9 +16,12 @@ from pathlib import Path
 
 from vc0706 import exit_codes
 from vc0706.api import decode
-from vc0706.assembler import DecodeResult
+from vc0706.assembler import DecodeResult, InputFormat
 
 log = logging.getLogger("vc0706")
+
+
+FORMATS = {"auto": None, "offsets": InputFormat.OFFSETS, "raw": InputFormat.RAW_UART}
 
 
 def _int(text: str) -> int:
@@ -28,12 +31,21 @@ def _int(text: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vc0706-decode",
-        description="Assemble a JPEG from raw VC0706 UART bytes (READ_FBUF responses).",
+        description="Assemble a JPEG from a VC0706 recording: OFFSETS records (VC0706O1) or "
+        "raw UART bytes with READ_FBUF responses.",
     )
-    parser.add_argument("input", type=Path, help="recorded stream, e.g. 0007.vc0706")
+    parser.add_argument("input", type=Path, help="recording, e.g. 0007.vc0706")
     parser.add_argument("-o", "--output", type=Path, help="JPEG to write (default: IN.jpg)")
     parser.add_argument("--json", action="store_true", help="print a JSON report to stdout")
-    parser.add_argument("--serial", type=_int, help="accept only this camera serial number")
+    parser.add_argument(
+        "--format",
+        choices=list(FORMATS),
+        default="auto",
+        help="input format (default: auto, by the first bytes)",
+    )
+    parser.add_argument(
+        "--serial", type=_int, help="raw format: accept only this camera serial number"
+    )
     parser.add_argument(
         "--expected-length", type=_int, help="frame length from GET_FBUF_LEN, for completeness"
     )
@@ -44,6 +56,7 @@ def report(input_path: Path, output_path: Path, result: DecodeResult) -> dict[st
     return {
         "input": str(input_path),
         "output": str(output_path),
+        "format": result.input_format.value,
         "bytes": len(result.jpeg),
         "responses": result.responses,
         "completeness": result.completeness,
@@ -74,9 +87,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         log.error("output would overwrite the input %s; choose another name with -o", source)
         return exit_codes.ERR_INPUT
 
-    result = decode(data, serial=args.serial, expected_length=args.expected_length)
+    result = decode(
+        data,
+        input_format=FORMATS[args.format],
+        serial=args.serial,
+        expected_length=args.expected_length,
+    )
+    offsets = result.input_format is InputFormat.OFFSETS
+    units = "chunk records" if offsets else "READ_FBUF responses"
     if result.responses == 0:
-        log.error("no READ_FBUF responses found in %s", source)
+        for warning in result.warnings:
+            log.warning("%s", warning)
+        log.error("no %s found in %s", units, source)
         return exit_codes.ERR_INPUT
     try:
         target.write_bytes(result.jpeg)
@@ -88,7 +110,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         log.warning("%s", warning)
     state = "complete" if result.is_complete else "PARTIAL"
     log.info(
-        "%s: %d bytes from %d responses, %s", target, len(result.jpeg), result.responses, state
+        "%s: %d bytes from %d %s (%s), %s",
+        target,
+        len(result.jpeg),
+        result.responses,
+        units,
+        result.input_format.value,
+        state,
     )
     if args.json:
         sys.stdout.write(json.dumps(report(source, target, result), indent=2) + "\n")

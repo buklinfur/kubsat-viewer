@@ -228,6 +228,7 @@ def test_properties_mirror_result(jpeg: bytes) -> None:
     assert assembler.has_eoi
 
 
-def test_offsets_format_is_reserved() -> None:
-    with pytest.raises(NotImplementedError):
-        Assembler(InputFormat.OFFSETS)
+def test_raw_stream_is_detected_even_when_it_starts_like_the_magic(jpeg: bytes) -> None:
+    stream = b"VC0703 1.00\r\nCtrl infr exist\r\n" + make_stream(jpeg)  # camera boot text
+    result = decode(stream)
+    assert result.input_format is InputFormat.RAW_UART and result.jpeg == jpeg

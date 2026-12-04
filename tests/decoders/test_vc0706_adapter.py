@@ -8,7 +8,8 @@ from kubsat_viewer.core.models import PhotoMeta, TransferInfo
 from kubsat_viewer.decoders import registry
 from kubsat_viewer.decoders.vc0706_adapter import Vc0706Decoder, has_response_header
 from tests.vc0706.conftest import make_jpeg
-from vc0706.testing import error_response, make_responses, make_stream
+from vc0706 import MAGIC
+from vc0706.testing import error_response, make_offsets, make_responses, make_stream
 
 
 @pytest.fixture(scope="module")
@@ -66,3 +67,21 @@ def test_signature_and_extension(jpeg: bytes) -> None:
     assert found is not None and found.name == "vc0706"
     jpeg_decoder = registry.find(Path("0007.vc0706"), jpeg[:16])
     assert jpeg_decoder is not None and jpeg_decoder.name == "jpeg"  # signature wins
+
+
+def test_offsets_recording_by_signature_with_holes_in_place(jpeg: bytes) -> None:
+    data = make_offsets(jpeg, loss=0.3, seed=2, retry=False)
+    found = registry.find(Path("capture.bin"), data[:16])
+    assert found is not None and found.name == "vc0706"
+    meta = PhotoMeta(transfer=TransferInfo(bytes_expected=len(jpeg)))
+    result = Vc0706Decoder().decode(data, meta)
+    assert not result.is_complete and len(result.chunk_map) > 1
+    assert result.gaps and result.gaps[0] == result.chunk_map[0][1]
+    assert jpeg.startswith(result.jpeg) and len(result.jpeg) == result.gaps[0]
+
+
+def test_freshly_created_offsets_file(jpeg: bytes) -> None:
+    for data in (MAGIC[:3], MAGIC):
+        result = Vc0706Decoder().decode(data, PhotoMeta())
+        assert result.jpeg == b"" and not result.is_complete
+        assert result.warnings == ("no chunk records received yet",)

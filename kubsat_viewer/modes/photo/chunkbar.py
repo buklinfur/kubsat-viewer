@@ -1,8 +1,10 @@
 """Transfer map ("карта докачки") of a partial frame: received and missing byte ranges.
 
-Invariants: a pure rendering of one ``Photo``; hidden for complete frames. Losses at unknown
-positions (``Photo.gaps``) are drawn as breaks with a caption, never as a solid bar. When the
-expected size is unknown, the tail is drawn as "unknown", not as "missing".
+Invariants: a pure rendering of one ``Photo``; hidden for complete frames. Holes at known
+positions (between ``chunk_map`` ranges, the OFFSETS format) are red parts of the bar and
+listed in the caption. Losses at unknown positions (a ``Photo.gaps`` offset inside a
+received range, the raw UART format) are drawn as breaks with a caption, never as a solid
+bar. When the expected size is unknown, the tail is drawn as "unknown", not as "missing".
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from kubsat_viewer.core.models import Photo
 
 RECEIVED, MISSING, UNKNOWN = "received", "missing", "unknown"
 _UNKNOWN_TAIL = 0.2  # share of the bar for a tail of unknown size
+_LISTED_HOLES = 3
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,21 @@ def segments(chunk_map: tuple[tuple[int, int], ...], total: int | None) -> list[
     return out
 
 
+def unknown_position_gaps(
+    chunk_map: tuple[tuple[int, int], ...], gaps: tuple[int, ...]
+) -> tuple[int, ...]:
+    """Gaps that lie inside a received range: data lost there, but where it belongs is unknown.
+
+    A gap at the end of a range starts a hole that ``chunk_map`` already shows in place.
+    """
+    return tuple(g for g in gaps if any(start <= g < end for start, end in chunk_map))
+
+
+def holes(parts: list[Segment]) -> list[Segment]:
+    """Missing parts followed by received data (the not-yet-received tail is not a hole)."""
+    return [s for s, nxt in zip(parts, parts[1:]) if s.kind == MISSING and nxt.kind == RECEIVED]
+
+
 def _bytes(n: int) -> str:
     return f"{n:,}".replace(",", " ")
 
@@ -61,7 +79,12 @@ def caption(photo: Photo) -> str:
         text += f" · {_bytes(received)} из {_bytes(total)} байт" if total else ""
     else:
         text = f"Принято {_bytes(received)} байт · ожидаемый размер неизвестен"
-    for gap in photo.gaps:
+    inner = holes(segments(photo.chunk_map, total))
+    if inner:
+        listed = ", ".join(f"{_bytes(h.start)}–{_bytes(h.end)}" for h in inner[:_LISTED_HOLES])
+        more = len(inner) - _LISTED_HOLES
+        text += f"\nНет байт: {listed}" + (f" и ещё {more}" if more > 0 else "")
+    for gap in unknown_position_gaps(photo.chunk_map, photo.gaps):
         text += f"\nПропуск после байта {_bytes(gap)}, позиция в кадре неизвестна"
     return text
 
@@ -123,7 +146,7 @@ class ChunkMapBar(QWidget):
             self.setVisible(False)
             return
         self.bar.parts = segments(photo.chunk_map, expected_size(photo))
-        self.bar.gaps = photo.gaps
+        self.bar.gaps = unknown_position_gaps(photo.chunk_map, photo.gaps)
         self.label.setText(caption(photo))
         self.bar.update()
         self.setVisible(True)

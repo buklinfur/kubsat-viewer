@@ -10,7 +10,9 @@ from kubsat_viewer.modes.photo.chunkbar import (
     ChunkMapBar,
     Segment,
     caption,
+    holes,
     segments,
+    unknown_position_gaps,
 )
 from tests.factories import photo
 
@@ -63,3 +65,19 @@ def test_bar_hidden_for_complete_and_drawn_for_partial(qtbot: QtBot) -> None:
     bar.bar.repaint()  # paints breaks and the unknown tail without errors
     bar.show_photo(None)
     assert bar.isHidden()
+
+
+def test_holes_in_place_are_listed_not_broken() -> None:
+    chunk_map = ((0, 192), (256, 576), (704, 1000), (1100, 1200), (1300, 1400))
+    p = partial(
+        completeness=0.5,
+        chunk_map=chunk_map,
+        gaps=(192, 576, 1000, 1200, 1400),
+        meta=PhotoMeta(transfer=TransferInfo(bytes_expected=2000)),
+    )
+    assert unknown_position_gaps(chunk_map, (192, 100, 1400)) == (100,)
+    assert holes(segments(chunk_map, 2000))[0] == Segment(MISSING, 192, 256)
+    assert len(holes(segments(chunk_map, 2000))) == 4  # the tail 1400..2000 is not a hole
+    text = caption(p)  # type: ignore[arg-type]
+    assert "Нет байт: 192–256, 576–704, 1 000–1 100 и ещё 1" in text
+    assert "позиция в кадре неизвестна" not in text

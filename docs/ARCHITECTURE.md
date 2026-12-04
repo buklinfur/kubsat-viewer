@@ -62,10 +62,11 @@ flowchart TD
 | `modes/photo/chunkbar.py` | Полоса «карта докачки» под кадром: принято, не принято, пропуски |
 | `ui/main_window.py` | Главное окно: меню, вкладки режимов, строка статуса |
 | `cli.py` | Разбор аргументов, логирование, запуск GUI |
+| `vc0706/offsets.py` | Разбор формата OFFSETS: заголовок `VC0706O1`, записи со смещением |
 | `vc0706/frames.py` | Разбор потока UART на ответы READ_FBUF (ложные заголовки, эхо, мусор) |
-| `vc0706/assembler.py` | `Assembler`, `DecodeResult`, `InputFormat`: сборка кадра, полнота, пропуски |
+| `vc0706/assembler.py` | `Assembler`, `DecodeResult`, `InputFormat`: определение формата, сборка, полнота, дыры |
 | `vc0706/api.py`, `vc0706/cli.py` | `decode()` одним вызовом и команда `vc0706-decode` |
-| `vc0706/testing.py` | Генератор синтетических потоков для тестов и `tools/` |
+| `vc0706/testing.py` | Генератор синтетических записей (OFFSETS и сырой поток) для тестов и `tools/` |
 | `exit_codes.py` | Коды выхода |
 | `logging_setup.py` | Лог в файл (`platformdirs`) и в консоль при `-v` |
 
@@ -111,14 +112,14 @@ GUI-поток делает мост; store меняется только там
 `Photo.path` (D-015) и декодирует в `QThreadPool` и шлёт `ready(id, size, QImage)`; при `item_updated`
 кэш этого снимка сбрасывается.
 
-## Путь снимка из сырого потока камеры
+## Путь снимка из записи камеры
 
 ```mermaid
 flowchart LR
     F["photos/0007.vc0706<br/>+ 0007.json"] --> S["FolderSource<br/>голова 16 байт"]
-    S --> R["decoders.registry.find<br/>сигнатура 76 ?? 32 00 00 / .vc0706"]
+    S --> R["decoders.registry.find<br/>сигнатура VC0706O1 или 76 ?? 32 00 00 / .vc0706"]
     R --> A["vc0706_adapter<br/>expected_length = transfer.bytes_expected"]
-    A --> V["vc0706.decode<br/>срезка обрамления, сборка, пропуски"]
+    A --> V["vc0706.decode<br/>формат по первым байтам: OFFSETS или сырой поток"]
     V --> A
     A --> P["Photo<br/>jpeg = собранные байты, chunk_map, gaps"]
     P --> B["ItemAdded → store"]

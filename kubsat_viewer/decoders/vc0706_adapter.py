@@ -1,14 +1,16 @@
 """Adapter from the standalone ``vc0706`` package to the ``Decoder`` port.
 
 Invariants: this is the only module of ``kubsat_viewer`` that imports ``vc0706`` (enforced by
-tests/test_layers.py). It adds no parsing of its own: the expected frame length comes from the
-metadata ``transfer.bytes_expected`` when present, everything else from ``vc0706.decode``.
+tests/test_layers.py). It adds no parsing of its own: the input format (OFFSETS or raw UART) is
+detected by ``vc0706``, the expected frame length comes from the metadata
+``transfer.bytes_expected`` when present, everything else from ``vc0706.decode``.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from vc0706 import MAGIC, InputFormat
 from vc0706 import decode as decode_stream
 
 from kubsat_viewer.core.models import PhotoMeta
@@ -33,14 +35,17 @@ class Vc0706Decoder:
     extensions = (".vc0706",)
 
     def matches(self, path: Path, head: bytes) -> bool:
-        return has_response_header(head)
+        return head.startswith(MAGIC) or has_response_header(head)
 
     def decode(self, raw: bytes, meta: PhotoMeta) -> DecodedImage:
         expected = meta.transfer.bytes_expected if meta.transfer is not None else None
         result = decode_stream(raw, expected_length=expected)
         warnings = result.warnings
         if result.responses == 0:
-            warnings += ("no camera READ_FBUF responses found",)
+            if result.input_format is InputFormat.OFFSETS:
+                warnings += ("no chunk records received yet",)
+            else:
+                warnings += ("no camera READ_FBUF responses found",)
         return DecodedImage(
             jpeg=result.jpeg,
             completeness=result.completeness,
