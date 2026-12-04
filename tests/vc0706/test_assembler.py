@@ -16,10 +16,10 @@ from vc0706.testing import (
 )
 
 
-@pytest.mark.parametrize("seed", range(4))
-def test_roundtrip_is_byte_exact(seed: int) -> None:
+@pytest.mark.parametrize(("seed", "chunk"), [(0, 32), (1, 64), (2, 128), (3, 256)])
+def test_roundtrip_is_byte_exact(seed: int, chunk: int) -> None:
     jpeg = make_jpeg(seed)
-    result = decode(make_stream(jpeg, seed=seed))
+    result = decode(make_stream(jpeg, chunk=chunk))
     assert result.jpeg == jpeg
     assert result.is_complete and result.has_eoi
     assert result.completeness == 1.0
@@ -43,9 +43,11 @@ def test_padding_zeros_after_eoi_are_dropped() -> None:
     )
 
 
-def test_split_into_feeds_does_not_matter(jpeg: bytes) -> None:
-    stream = make_stream(jpeg, seed=3)
+@pytest.mark.parametrize("random_chunks", [False, True])
+def test_split_into_feeds_does_not_matter(jpeg: bytes, random_chunks: bool) -> None:
+    stream = make_stream(jpeg, random_chunks=random_chunks, seed=3)
     reference = decode(stream)
+    assert reference.jpeg == jpeg
     rng = random.Random(7)
     splits: list[list[int]] = [[1] * len(stream), [5] * (len(stream) // 5 + 1), [len(stream)]]
     splits.append([rng.randint(1, 37) for _ in range(len(stream))])
@@ -135,12 +137,66 @@ def test_false_framing_inside_jpeg_data() -> None:
     assert result.gaps == ()
 
 
-def test_expected_length_with_eoi_but_too_short() -> None:
+def test_fewer_bytes_than_expected_is_incomplete_despite_eoi() -> None:
     jpeg = make_jpeg(5)
     result = decode(make_stream(jpeg), expected_length=len(jpeg) + 400)
-    assert result.is_complete
+    assert result.has_eoi and result.jpeg == jpeg
+    assert not result.is_complete
     assert result.completeness == pytest.approx(len(jpeg) / (len(jpeg) + 400))
-    assert any("FFD9 but only" in w for w in result.warnings)
+    assert f"frame has FFD9 but only {len(jpeg)} of {len(jpeg) + 400} bytes" in result.warnings
+    exact = decode(make_stream(jpeg), expected_length=len(jpeg))
+    assert exact.is_complete and exact.completeness == 1.0
+
+
+def test_dropping_a_whole_response_with_expected_length_is_incomplete() -> None:
+    jpeg = make_jpeg(6)
+    parts = make_responses(jpeg)
+    stream = b"".join(parts[:10] + parts[11:])  # echo + response 11 vanish without a trace
+    result = decode(stream, expected_length=len(jpeg))
+    assert result.has_eoi and len(result.jpeg) == len(jpeg) - 64
+    assert not result.is_complete
+    assert result.completeness == pytest.approx((len(jpeg) - 64) / len(jpeg))
+
+
+def test_response_of_unusual_length_is_a_gap() -> None:
+    jpeg = make_jpeg(7)
+    parts = make_responses(jpeg, echo=False)  # every response holds 64 bytes but the last
+    short = frame_response(jpeg[3 * 64 : 3 * 64 + 32])  # response 4 lost its second half
+    stream = b"".join(parts[:3]) + short + b"".join(parts[4:])
+    result = decode(stream)
+    assert result.has_eoi and result.jpeg.startswith(b"\xff\xd8")
+    assert not result.is_complete and result.completeness is None
+    assert result.gaps == (3 * 64,)
+    assert "response 4 has 32 bytes, expected 64" in result.warnings
+
+
+def test_short_last_response_is_normal_but_long_one_is_not() -> None:
+    jpeg = make_jpeg(8)
+    parts = make_responses(jpeg, chunk=64)
+    assert len(jpeg) % 64  # the last chunk really is shorter
+    assert decode(b"".join(parts)).is_complete
+    tail = frame_response(jpeg[-(len(jpeg) % 64) - 64 :] + b"\x00" * (-len(jpeg) % 4))
+    stream = b"".join(make_responses(jpeg[: -(len(jpeg) % 64) - 64], chunk=64)) + tail
+    result = decode(stream)
+    n = result.responses
+    assert not result.is_complete
+    assert any(w.startswith(f"response {n} has ") for w in result.warnings)
+
+
+def test_random_cut_never_passes_as_complete_with_expected_length() -> None:
+    # Property: drop a random range of 1..300 bytes; the frame may still come out whole (only
+    # framing or echo was lost) but must never be called complete while differing from the
+    # original. Needs expected_length: in a raw UART stream, cutting exactly one echo+response
+    # period (or a multiple of 4 bytes inside the last response) leaves a perfectly regular
+    # stream that nothing in the bytes can tell from the real one (see D-017).
+    jpeg = make_jpeg(9)
+    stream = make_stream(jpeg)
+    rng = random.Random(20261204)
+    for _ in range(200):
+        length = rng.randint(1, 300)
+        start = rng.randrange(0, len(stream) - length + 1)
+        result = decode(stream[:start] + stream[start + length :], expected_length=len(jpeg))
+        assert not (result.is_complete and result.jpeg != jpeg), (start, length, result.warnings)
 
 
 def test_empty_input() -> None:
