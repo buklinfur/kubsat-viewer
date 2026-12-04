@@ -28,9 +28,10 @@ dev = [
 
 [project.scripts]
 kubsat-viewer = "kubsat_viewer.cli:main"
+vc0706-decode = "vc0706.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["kubsat_viewer"]
+packages = ["kubsat_viewer", "vc0706"]
 
 [tool.black]
 line-length = 100

@@ -33,7 +33,9 @@ jobs:
         run: uv sync --extra dev
 
       - name: CLI smoke
-        run: uv run kubsat-viewer --help
+        run: |
+          uv run kubsat-viewer --help
+          uv run vc0706-decode --help
 
       - name: black
         run: uv run black --check .
@@ -42,7 +44,7 @@ jobs:
         run: uv run flake8
 
       - name: mypy
-        run: uv run mypy kubsat_viewer
+        run: uv run mypy kubsat_viewer vc0706
 
       - name: pytest
         run: uv run pytest

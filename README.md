@@ -42,7 +42,7 @@ uv run python -m kubsat_viewer                             # то же, что k
 ```
 uv run black --check .
 uv run flake8
-uv run mypy kubsat_viewer
+uv run mypy kubsat_viewer vc0706
 uv run pytest
 ```
 
@@ -57,9 +57,10 @@ uv run pytest
 | `kubsat_viewer/modes/` | режимы-плагины (`photo/`) и их реестр |
 | `kubsat_viewer/ui/` | главное окно |
 | `kubsat_viewer/cli.py` | точка входа `kubsat-viewer` |
+| `vc0706/` | отдельный пакет: сборка JPEG из потока камеры VC0706, команда `vc0706-decode` ([vc0706/README.md](vc0706/README.md)) |
 | `kubsat_viewer/exit_codes.py` | коды выхода |
 | `kubsat_viewer/logging_setup.py` | настройка логирования |
-| `tests/` | тесты pytest (`core/`, `decoders/`, `sources/` — без Qt; `gui/` — дымовые pytest-qt) |
+| `tests/` | тесты pytest (`core/`, `decoders/`, `sources/`, `vc0706/` — без Qt; `gui/` — дымовые pytest-qt) |
 | `tools/make_sample_session.py` | генератор тестовой сессии |
 | `docs/` | архитектура, контракт данных, решения, план |
 | `samples/` | сгенерированные данные (не в git) |
