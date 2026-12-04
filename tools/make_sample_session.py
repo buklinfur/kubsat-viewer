@@ -11,7 +11,9 @@ Output is deterministic for a given count. The session contains (indices of phot
 - 11: upper-case ``.JPEG`` extension;
 - 12: raw VC0706 camera stream (``.vc0706``), complete, with command echoes between
       responses and a little noise before the first one;
-- 13: raw VC0706 stream cut at about 60 %;
+- 13: raw VC0706 stream cut at about 60 %, transfer still in progress (no ``finished_at``);
+- 0, 1, 2, 4, 12, 13: contract version 2 with transfer timing and retry counters at
+  different link speeds and loss rates (``V2_LINKS``); the rest stay version 1;
 - photos with index >= count // 2 go into the ``photos/`` subfolder.
 """
 
@@ -42,6 +44,9 @@ SIZE = (640, 480)
 NO_JSON, BROKEN_JSON, TRUNCATED, UNKNOWN_FIELDS, BAD_TYPES, UPPER_EXT = 3, 5, 7, 9, 10, 11
 VC0706_FULL, VC0706_CUT = 12, 13
 MIN_COUNT = VC0706_CUT + 1
+CHUNK = 64  # bytes per READ_FBUF request, as the radio team reads the frame
+# index -> (link speed in bytes/s, share of chunks that had to be re-requested)
+V2_LINKS = {0: (60, 0.05), 1: (45, 0.12), 2: (75, 0.0), 4: (30, 0.2), 12: (55, 0.08), 13: (60, 0.1)}
 BOOT_NOISE = b"VC0703 1.00\r\nCtrl infr exist\r\n"  # what the camera prints on power-up
 
 
@@ -75,6 +80,22 @@ def render_jpeg(index: int, target: str, taken_at: datetime, rng: random.Random)
     buffer = io.BytesIO()
     image.save(buffer, "JPEG", quality=85)
     return buffer.getvalue()
+
+
+def transfer_timing(
+    taken_at: datetime, size: int, rate: float, loss: float, *, done: bool = True
+) -> dict[str, object]:
+    """Contract v2 ``transfer`` timing of a frame of ``size`` bytes sent at ``rate`` B/s."""
+    chunks = -(-size // CHUNK)
+    retried = round(chunks * loss)
+    started = taken_at + timedelta(seconds=2)
+    timing: dict[str, object] = {"started_at": started.isoformat()}
+    if done:
+        seconds = (size + retried * CHUNK) / rate  # re-requested chunks cost air time too
+        timing["finished_at"] = (started + timedelta(seconds=round(seconds))).isoformat()
+        timing["chunks_sent"] = chunks + retried
+        timing["chunks_retried"] = retried
+    return timing
 
 
 def make_session(root: Path, count: int = MIN_COUNT) -> list[Path]:
@@ -127,6 +148,14 @@ def make_session(root: Path, count: int = MIN_COUNT) -> list[Path]:
         if i in (VC0706_FULL, VC0706_CUT):
             # The radio team records raw UART bytes; transfer knows only the frame length.
             meta["transfer"] = {"bytes_expected": len(data)}
+        if i in V2_LINKS:
+            meta["contract"] = 2
+            transfer = meta["transfer"]
+            assert isinstance(transfer, dict)
+            transfer.update(
+                transfer_timing(taken_at, len(data), *V2_LINKS[i], done=i != VC0706_CUT)
+            )
+        if i in (VC0706_FULL, VC0706_CUT):
             data = BOOT_NOISE + make_stream(data, seed=i)
             if i == VC0706_CUT:
                 data = data[: len(data) * 6 // 10]

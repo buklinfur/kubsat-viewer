@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from kubsat_viewer.core.analysis import Summary
+from kubsat_viewer.core.analysis import Summary, TransferTotals, received_bytes, transfer_rate
 from kubsat_viewer.core.models import Photo, Position
 from kubsat_viewer.modes.photo.model import status_text
 
@@ -45,6 +45,34 @@ def _fmt(value: object) -> str:
 
 def format_position(pos: Position) -> str:
     return f"{pos.lat:.4f}, {pos.lon:.4f}"
+
+
+def format_bytes(n: int) -> str:
+    return f"{n:,}".replace(",", " ")
+
+
+def format_duration(seconds: float) -> str:
+    total = round(seconds)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours} ч {minutes} мин {secs} с"
+    return f"{minutes} мин {secs} с" if minutes else f"{secs} с"
+
+
+def format_transfer_totals(t: TransferTotals) -> str:
+    """One line for the presentation: how fast and how lossy the radio link was."""
+    if t.photos == 0:
+        text = "Передача: нет данных о времени"
+    else:
+        rate = f"{t.rate:.0f} Б/с" if t.rate is not None else "скорость —"
+        text = (
+            f"Передача: {t.photos} сн. · {format_bytes(t.bytes)} байт за "
+            f"{format_duration(t.seconds)} · {rate}"
+        )
+    if t.retry_ratio is not None:
+        text += f" · повторов {t.retry_ratio:.0%}"
+    return text
 
 
 def reveal_in_file_manager(photo: Photo) -> None:
@@ -115,9 +143,28 @@ class MetaPanel(QWidget):
             ),
         )
         t = meta.transfer
+        rate = transfer_rate(photo)
         self._section(
             "Передача",
-            {"Ожидалось, байт": t.bytes_expected, "Принято, байт": t.bytes_received} if t else {},
+            (
+                {
+                    "Ожидалось, байт": t.bytes_expected,
+                    "Принято, байт": received_bytes(photo),
+                    "Начало": t.started_at.isoformat() if t.started_at else None,
+                    "Конец": t.finished_at.isoformat() if t.finished_at else None,
+                    "Длительность": (
+                        format_duration(t.duration_s) if t.duration_s is not None else None
+                    ),
+                    "Скорость, Б/с": f"{rate:.1f}" if rate is not None else None,
+                    "Запросов кусков": t.chunks_sent,
+                    "Из них повторов": t.chunks_retried,
+                    "Доля повторов": (
+                        f"{t.retry_ratio:.1%}" if t.retry_ratio is not None else None
+                    ),
+                }
+                if t
+                else {}
+            ),
         )
         self._section("Дополнительно", meta.extra)
         warnings = self._section(
@@ -160,6 +207,8 @@ class SummaryPanel(QWidget):
         super().__init__(parent)
         self.label = QLabel()
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.transfer_label = QLabel()
+        self.transfer_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.export_button = QPushButton("Экспорт CSV…")
         self.export_button.clicked.connect(self.export_requested)
         self.table = QTableWidget(0, 4)
@@ -174,6 +223,7 @@ class SummaryPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(top)
+        layout.addWidget(self.transfer_label)
         layout.addWidget(self.table)
 
     def show_summary(self, s: Summary) -> None:
@@ -183,6 +233,7 @@ class SummaryPanel(QWidget):
             f"объектов: {s.targets}"
             + (f" · без цели: {s.without_target}" if s.without_target else "")
         )
+        self.transfer_label.setText(format_transfer_totals(s.transfer))
         self.export_button.setEnabled(s.total > 0)
         self.table.setRowCount(len(s.by_target))
         for row, t in enumerate(s.by_target):

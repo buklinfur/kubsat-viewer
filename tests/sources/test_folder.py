@@ -224,6 +224,12 @@ def test_unknown_files_are_skipped_silently(tmp_path: Path) -> None:
     assert scan(tmp_path) == ([], [])
 
 
+def test_temporary_files_are_never_photos(tmp_path: Path) -> None:
+    (tmp_path / "0007.json.tmp").write_text("{}", encoding="utf-8")
+    (tmp_path / "0008.jpg.tmp").write_bytes(JPEG)  # signature alone must not make it a photo
+    assert scan(tmp_path) == ([], [])
+
+
 def test_vc0706_stream_is_found_and_assembled(tmp_path: Path) -> None:
     jpeg = make_jpeg(5)
     stream = make_stream(jpeg)

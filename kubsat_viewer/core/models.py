@@ -45,8 +45,39 @@ class SensorData:
 
 @dataclass(frozen=True)
 class TransferInfo:
+    """How the frame travelled over the radio (contract version 2 adds the timing fields).
+
+    Inconsistent values are kept as parsed (the parser warns); the derived properties
+    return ``None`` instead of a meaningless number.
+    """
+
     bytes_expected: int | None = None
     bytes_received: int | None = None
+    started_at: datetime | None = None  # always timezone-aware when set
+    finished_at: datetime | None = None  # always timezone-aware when set
+    chunks_sent: int | None = None
+    chunks_retried: int | None = None
+
+    @property
+    def duration_s(self) -> float | None:
+        """Seconds from start to end of the transfer; ``None`` if unknown or negative."""
+        if self.started_at is None or self.finished_at is None:
+            return None
+        seconds = (self.finished_at - self.started_at).total_seconds()
+        return seconds if seconds >= 0 else None
+
+    @property
+    def retry_ratio(self) -> float | None:
+        """Share of READ_FBUF requests that were repeats; ``None`` if it cannot be known."""
+        sent, retried = self.chunks_sent, self.chunks_retried
+        if sent is None or retried is None or sent == 0 or retried > sent:
+            return None
+        return retried / sent
+
+    @property
+    def in_progress(self) -> bool:
+        """The writer announced a start but no end: the frame is still being received."""
+        return self.started_at is not None and self.finished_at is None
 
 
 def _empty_extra() -> Mapping[str, object]:
@@ -55,7 +86,7 @@ def _empty_extra() -> Mapping[str, object]:
 
 @dataclass(frozen=True)
 class PhotoMeta:
-    """Metadata of one photo as described by docs/DATA_CONTRACT.md (version 1).
+    """Metadata of one photo as described by docs/DATA_CONTRACT.md (version 2).
 
     ``extra`` holds unknown fields keyed by dotted path (``sensors.gyro``);
     ``warnings`` explains every value that was dropped while parsing.
@@ -85,9 +116,11 @@ class Photo:
     it cannot be known (no transfer info and the file is truncated). ``warnings`` contains
     the metadata warnings plus the decoder's ones (e.g. a truncated JPEG).
 
-    ``chunk_map`` holds received ``[start, end)`` byte ranges of the JPEG; ``gaps`` holds
-    offsets after which data of unknown length was lost. ``jpeg`` carries the assembled
-    JPEG only when it differs from the file on disk; ``None`` means "read ``path``".
+    ``chunk_map`` holds received ``[start, end)`` byte ranges of the frame (they may lie past
+    the end of ``jpeg`` when a hole cuts the frame); ``gaps`` holds offsets after which data
+    was lost. A gap inside a received range is a loss of unknown length and position.
+    ``jpeg`` carries the assembled JPEG only when it differs from the file on disk; ``None``
+    means "read ``path``".
     """
 
     id: str

@@ -1,10 +1,11 @@
-"""Parsing of photo metadata JSON according to docs/DATA_CONTRACT.md (version 1).
+"""Parsing of photo metadata JSON according to docs/DATA_CONTRACT.md (version 2).
 
 Only the JSON part of the contract lives here; image formats belong to ``decoders``.
 
 Invariants: no function here raises on bad input. Every value that is dropped produces
 exactly one human-readable warning naming its dotted path; unknown fields are kept in
-``extra`` under their dotted path. ``taken_at`` is always returned timezone-aware.
+``extra`` under their dotted path. All date-times are returned timezone-aware. Version 1
+is a subset of version 2, so both parse by the same rules without a warning.
 """
 
 from __future__ import annotations
@@ -17,12 +18,20 @@ from types import MappingProxyType
 
 from kubsat_viewer.core.models import PhotoMeta, Position, SensorData, TransferInfo
 
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2
+KNOWN_VERSIONS = (1, 2)
 
 _KNOWN_TOP = {"contract", "taken_at", "target", "position", "sensors", "transfer"}
 _KNOWN_POSITION = {"lat", "lon", "alt_m"}
 _KNOWN_SENSORS = {"sun_vector", "wheel_rpm", "orientation_no"}
-_KNOWN_TRANSFER = {"bytes_expected", "bytes_received"}
+_KNOWN_TRANSFER = {
+    "bytes_expected",
+    "bytes_received",
+    "started_at",
+    "finished_at",
+    "chunks_sent",
+    "chunks_retried",
+}
 
 
 class _Ctx:
@@ -89,17 +98,17 @@ def _section(ctx: _Ctx, raw: Mapping[str, object], key: str) -> Mapping[str, obj
     return value
 
 
-def _parse_taken_at(ctx: _Ctx, raw: Mapping[str, object]) -> datetime | None:
-    if "taken_at" not in raw:
+def _datetime(ctx: _Ctx, data: Mapping[str, object], path: str, key: str) -> datetime | None:
+    if key not in data:
         return None
-    value = raw["taken_at"]
+    value = data[key]
     if not isinstance(value, str):
-        ctx.warn("taken_at", f"expected an ISO 8601 string, got {_type_name(value)}")
+        ctx.warn(path, f"expected an ISO 8601 string, got {_type_name(value)}")
         return None
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
-        ctx.warn("taken_at", f"not an ISO 8601 date-time: {value!r}")
+        ctx.warn(path, f"not an ISO 8601 date-time: {value!r}")
         return None
     # A naive time is local time of this computer (contract rule 6); attaching the local
     # offset makes all timestamps comparable.
@@ -162,7 +171,22 @@ def _parse_transfer(ctx: _Ctx, raw: Mapping[str, object]) -> TransferInfo | None
     received = _integer(ctx, data, "transfer.bytes_received", "bytes_received", minimum=0)
     if expected is not None and received is not None and received > expected:
         ctx.warn("transfer", f"bytes_received ({received}) > bytes_expected ({expected})")
-    return TransferInfo(bytes_expected=expected, bytes_received=received)
+    started = _datetime(ctx, data, "transfer.started_at", "started_at")
+    finished = _datetime(ctx, data, "transfer.finished_at", "finished_at")
+    if started is not None and finished is not None and finished < started:
+        ctx.warn("transfer", "finished_at is earlier than started_at")
+    sent = _integer(ctx, data, "transfer.chunks_sent", "chunks_sent", minimum=0)
+    retried = _integer(ctx, data, "transfer.chunks_retried", "chunks_retried", minimum=0)
+    if sent is not None and retried is not None and retried > sent:
+        ctx.warn("transfer", f"chunks_retried ({retried}) > chunks_sent ({sent})")
+    return TransferInfo(
+        bytes_expected=expected,
+        bytes_received=received,
+        started_at=started,
+        finished_at=finished,
+        chunks_sent=sent,
+        chunks_retried=retried,
+    )
 
 
 def _broken(problem: str) -> PhotoMeta:
@@ -188,7 +212,7 @@ def parse_meta(raw: bytes | None) -> PhotoMeta:
     ctx = _Ctx()
     ctx.keep_unknown(data, _KNOWN_TOP, "")
     contract = _integer(ctx, data, "contract", "contract")
-    if contract is not None and contract != CONTRACT_VERSION:
+    if contract is not None and contract not in KNOWN_VERSIONS:
         ctx.warn("contract", f"version {contract} is unknown; parsed as {CONTRACT_VERSION}")
     target: str | None = None
     if "target" in data:
@@ -198,7 +222,7 @@ def parse_meta(raw: bytes | None) -> PhotoMeta:
             ctx.warn("target", f"expected a string, got {_type_name(data['target'])}")
     return PhotoMeta(
         contract=contract,
-        taken_at=_parse_taken_at(ctx, data),
+        taken_at=_datetime(ctx, data, "taken_at", "taken_at"),
         target=target,
         position=_parse_position(ctx, data),
         sensors=_parse_sensors(ctx, data),

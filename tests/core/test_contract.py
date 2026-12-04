@@ -128,11 +128,100 @@ def test_wrong_field_does_not_affect_neighbours() -> None:
     assert meta.target == "moon"
 
 
-def test_unknown_contract_version_warns_but_parses() -> None:
-    meta = parse({"contract": 2, "target": "moon"})
-    assert meta.contract == 2
+@pytest.mark.parametrize("version", [1, 2])
+def test_known_contract_versions_do_not_warn(version: int) -> None:
+    meta = parse({**FULL, "contract": version})
+    assert meta.contract == version and meta.warnings == ()
+
+
+@pytest.mark.parametrize("version", [0, 3, 17])
+def test_unknown_contract_version_warns_but_parses(version: int) -> None:
+    meta = parse({"contract": version, "target": "moon"})
+    assert meta.contract == version
     assert meta.target == "moon"
-    assert meta.warnings and meta.warnings[0].startswith("contract:")
+    assert meta.warnings == (f"contract: version {version} is unknown; parsed as 2",)
+
+
+V2_TRANSFER = {
+    "bytes_expected": 12288,
+    "started_at": "2026-12-05T10:31:07+07:00",
+    "finished_at": "2026-12-05T10:34:52+07:00",
+    "chunks_sent": 192,
+    "chunks_retried": 11,
+}
+
+
+def test_contract_v2_example_parses_without_warnings() -> None:
+    meta = parse({**FULL, "contract": 2, "transfer": V2_TRANSFER})
+    assert meta.warnings == () and dict(meta.extra) == {}
+    tz = timezone(timedelta(hours=7))
+    assert meta.transfer == TransferInfo(
+        bytes_expected=12288,
+        started_at=datetime(2026, 12, 5, 10, 31, 7, tzinfo=tz),
+        finished_at=datetime(2026, 12, 5, 10, 34, 52, tzinfo=tz),
+        chunks_sent=192,
+        chunks_retried=11,
+    )
+    assert meta.transfer.duration_s == 225.0
+    assert meta.transfer.retry_ratio == pytest.approx(11 / 192)
+    assert not meta.transfer.in_progress
+
+
+def test_v2_fields_are_accepted_in_a_version_1_file() -> None:
+    meta = parse({"contract": 1, "transfer": V2_TRANSFER})
+    assert meta.warnings == ()
+    assert meta.transfer is not None and meta.transfer.chunks_sent == 192
+
+
+def test_transfer_without_end_is_in_progress() -> None:
+    meta = parse({"transfer": {"started_at": "2026-12-05T10:31:07"}})
+    assert meta.transfer is not None and meta.transfer.in_progress
+    assert meta.transfer.started_at is not None and meta.transfer.started_at.tzinfo is not None
+    assert meta.transfer.duration_s is None and meta.transfer.retry_ratio is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("started_at", 1733376667),
+        ("started_at", "soon"),
+        ("finished_at", None),
+        ("chunks_sent", "192"),
+        ("chunks_sent", -1),
+        ("chunks_retried", 1.5),
+        ("chunks_retried", True),
+    ],
+)
+def test_v2_field_of_wrong_type_is_dropped_with_warning(field: str, value: object) -> None:
+    meta = parse({"transfer": {**V2_TRANSFER, field: value}})
+    assert len(meta.warnings) == 1, meta.warnings
+    assert meta.warnings[0].startswith(f"transfer.{field}:")
+    assert meta.transfer is not None and getattr(meta.transfer, field) is None
+    assert meta.transfer.bytes_expected == 12288  # neighbours survive
+
+
+def test_finished_before_started_warns_and_gives_no_duration() -> None:
+    meta = parse({"transfer": {**V2_TRANSFER, "finished_at": "2026-12-05T10:30:00+07:00"}})
+    assert meta.warnings == ("transfer: finished_at is earlier than started_at",)
+    assert meta.transfer is not None and meta.transfer.finished_at is not None
+    assert meta.transfer.duration_s is None
+
+
+def test_more_retries_than_requests_warns_and_gives_no_ratio() -> None:
+    meta = parse({"transfer": {**V2_TRANSFER, "chunks_sent": 5, "chunks_retried": 6}})
+    assert meta.warnings == ("transfer: chunks_retried (6) > chunks_sent (5)",)
+    assert meta.transfer is not None and meta.transfer.retry_ratio is None
+
+
+def test_zero_requests_give_no_ratio() -> None:
+    meta = parse({"transfer": {"chunks_sent": 0, "chunks_retried": 0}})
+    assert meta.warnings == ()
+    assert meta.transfer is not None and meta.transfer.retry_ratio is None
+
+
+def test_unknown_transfer_fields_still_go_to_extra() -> None:
+    meta = parse({"transfer": {**V2_TRANSFER, "rssi": -97}})
+    assert dict(meta.extra) == {"transfer.rssi": -97}
 
 
 def test_naive_taken_at_is_local_time() -> None:

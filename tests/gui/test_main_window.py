@@ -10,8 +10,10 @@ from PySide6.QtWidgets import QFileDialog
 from pytestqt.qtbot import QtBot
 
 from kubsat_viewer.app.images import FULL
+from kubsat_viewer.core.analysis import TransferTotals
 from kubsat_viewer.core.models import DataKind
 from kubsat_viewer.modes.photo import PhotoMode
+from kubsat_viewer.modes.photo.panels import format_duration, format_transfer_totals
 from kubsat_viewer.ui.main_window import MainWindow
 
 
@@ -43,6 +45,8 @@ def test_sample_session_loads(qtbot: QtBot, window: MainWindow, sample_session: 
     qtbot.waitUntil(lambda: "Снимков: 14" in mode.summary_panel.label.text())
     assert "частичных: 2" in mode.summary_panel.label.text()
     assert mode.summary_panel.table.rowCount() == 4
+    transfer = mode.summary_panel.transfer_label.text()
+    assert transfer.startswith("Передача: 5 сн. · ") and " Б/с · повторов " in transfer
     qtbot.waitUntil(lambda: window.count_label.text() == "Снимков: 14")
     assert "готово" in window.source_label.text()
     assert window.settings.last_folder == sample_session
@@ -58,6 +62,11 @@ def test_selecting_photo_shows_metadata_and_image(
     assert rows["Позиция"]["Широта"] != "—"
     assert rows["Дополнительно"]["radio.rssi"] == "-97"
     qtbot.waitUntil(lambda: mode.viewer.has_image, timeout=5000)
+
+    assert mode.select("img_0001.jpg")  # contract v2
+    transfer = mode.meta_panel.rows()["Передача"]
+    assert transfer["Скорость, Б/с"] != "—" and transfer["Доля повторов"].endswith("%")
+    assert transfer["Длительность"].endswith(" с")
 
     assert mode.select("img_0005.jpg")  # broken JSON
     assert mode.meta_panel.rows()["Предупреждения"]["1"].startswith("metadata ignored")
@@ -110,3 +119,12 @@ def test_export_csv(
     assert window.export_summary() == out
     with out.open(encoding="utf-8-sig", newline="") as fh:
         assert len(list(csv.DictReader(fh))) == 14
+
+
+def test_transfer_totals_line() -> None:
+    assert format_transfer_totals(TransferTotals(0, 0, 0.0, None, None)) == (
+        "Передача: нет данных о времени"
+    )
+    line = format_transfer_totals(TransferTotals(3, 61440, 1024.0, 60.0, 0.065))
+    assert line == "Передача: 3 сн. · 61 440 байт за 17 мин 4 с · 60 Б/с · повторов 6%"
+    assert format_duration(3725) == "1 ч 2 мин 5 с" and format_duration(9.4) == "9 с"

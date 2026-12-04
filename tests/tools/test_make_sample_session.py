@@ -49,8 +49,16 @@ def test_sample_session_covers_contract_cases(tmp_path: Path) -> None:
     assert 0.5 < cut.completeness < 0.7
     assert cut.chunk_map == ((0, len(cut.jpeg or b"")),)
 
+    v2 = {p.id for p in photos.values() if p.meta.contract == 2}
+    assert len(v2) == len(gen.V2_LINKS)
+    assert all(p.meta.warnings == () for p in photos.values() if p.id in v2)
+    assert cut.meta.transfer is not None and cut.meta.transfer.in_progress
+
     summary = summarize(store.items(DataKind.PHOTO))
     assert summary.partial == 2
+    assert summary.transfer.photos == len(gen.V2_LINKS) - 1  # the running one has no end
+    assert summary.transfer.rate is not None and 30 < summary.transfer.rate < 75
+    assert summary.transfer.retry_ratio is not None and 0 < summary.transfer.retry_ratio < 0.2
     assert summary.with_position == 12
     assert summary.targets == len(gen.TARGETS)
 

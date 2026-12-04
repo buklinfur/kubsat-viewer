@@ -6,7 +6,8 @@ Invariants:
 - Emits one ``ItemAdded`` per decodable file, root folder first, then ``photos/``, each in
   name order, so repeated scans produce the same sequence.
 - ``<stem>.json`` next to any decodable file is its metadata; ``*.json`` files themselves
-  are never offered to decoders. Files no decoder knows are skipped with a debug log line.
+  and ``*.tmp`` files (half-written, see the atomic write rule) are never offered to
+  decoders. Files no decoder knows are skipped with a debug log line.
 - File-system problems become ``SourceError`` events; a file that cannot be read is
   skipped with a ``SourceError``, while unreadable metadata only adds a warning. A decoder
   that raises despite its contract is reported the same way and never stops the scan.
@@ -31,6 +32,7 @@ log = logging.getLogger(__name__)
 
 PHOTOS_SUBDIR = "photos"
 META_SUFFIX = ".json"
+TEMP_SUFFIX = ".tmp"
 
 
 def read_head(path: Path) -> bytes:
@@ -114,7 +116,7 @@ class FolderSource:
             if self._stopped.is_set():
                 break
             path = Path(entry.path)
-            if path.suffix.lower() == META_SUFFIX:
+            if path.suffix.lower() in (META_SUFFIX, TEMP_SUFFIX):
                 continue
             try:
                 if not entry.is_file():
