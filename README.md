@@ -1,0 +1,76 @@
+# kubsat-viewer
+
+Настольный просмотрщик данных, принятых со стенда кубсата (хакатон ДПО «Кадры для космоса», НГУ).
+
+Макет кубсата снимает камерой VC0706, снимок по частям передаётся на Землю по LoRa, к нему
+привязывается телеметрия: координаты ГЛОНАСС, вектор на Солнце от ДСГ, обороты маховика, номер
+ориентации. Приём по радио пишут другие участники и складывают результат в папку. kubsat-viewer
+показывает эти снимки с телеметрией, отмечает неполные и битые и считает сводку: сколько объектов
+заснято и с какими координатами.
+
+## Установка
+
+Нужен [uv](https://docs.astral.sh/uv/). Python 3.11+ uv поставит сам.
+
+```
+uv sync
+```
+
+Для разработки (тесты, линтеры):
+
+```
+uv sync --extra dev
+```
+
+## Запуск
+
+```
+uv run python tools/make_sample_session.py samples/demo   # тестовая сессия
+uv run kubsat-viewer samples/demo                          # открыть её
+uv run kubsat-viewer --help
+uv run python -m kubsat_viewer                             # то же, что kubsat-viewer
+```
+
+Ключи: `--source folder` — тип источника, `-v` — подробный лог в консоль, `--version`.
+Лог всегда пишется в файл в каталоге логов пользователя (на Windows —
+`%LOCALAPPDATA%\kubsat-viewer\Logs`).
+
+Формат папки, которую ждёт программа, описан в [docs/DATA_CONTRACT.md](docs/DATA_CONTRACT.md).
+
+## Проверки
+
+```
+uv run black --check .
+uv run flake8
+uv run mypy kubsat_viewer
+uv run pytest
+```
+
+## Структура репозитория
+
+| Путь | Назначение |
+|---|---|
+| `kubsat_viewer/core/` | модели, события, `SessionStore`, разбор контракта, сводка; без Qt |
+| `kubsat_viewer/sources/` | протокол источника, реестр, источник `folder`; без Qt |
+| `kubsat_viewer/app/` | мост store→Qt, запуск источника в потоке, загрузка картинок, настройки |
+| `kubsat_viewer/modes/` | режимы-плагины (`photo/`) и их реестр |
+| `kubsat_viewer/ui/` | главное окно |
+| `kubsat_viewer/cli.py` | точка входа `kubsat-viewer` |
+| `kubsat_viewer/exit_codes.py` | коды выхода |
+| `kubsat_viewer/logging_setup.py` | настройка логирования |
+| `tests/` | тесты pytest (`core/`, `sources/` — без Qt; `gui/` — дымовые pytest-qt) |
+| `tools/make_sample_session.py` | генератор тестовой сессии |
+| `docs/` | архитектура, контракт данных, решения, план |
+| `samples/` | сгенерированные данные (не в git) |
+| `.github/workflows/ci.yml` | CI: три ОС × Python 3.11, 3.12 |
+
+## Документация
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — слои, модули, поток данных, шаблоны.
+- [docs/DATA_CONTRACT.md](docs/DATA_CONTRACT.md) — формат входных данных.
+- [docs/DECISIONS.md](docs/DECISIONS.md) — журнал решений.
+- [docs/ROADMAP.md](docs/ROADMAP.md) — план работ.
+
+## Лицензия
+
+MIT, см. [LICENSE](LICENSE).

@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kubsat-viewer"
+version = "0.1.0"
+description = "Desktop viewer for CubeSat stand data: camera photos with telemetry."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "buklinfur" }]
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.6",
+    "Pillow>=10.1",
+    "platformdirs>=4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-qt>=4.4",
+    "black>=24.0",
+    "flake8>=7.0",
+    "mypy>=1.10",
+]
+
+[project.scripts]
+kubsat-viewer = "kubsat_viewer.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["kubsat_viewer"]
+
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"

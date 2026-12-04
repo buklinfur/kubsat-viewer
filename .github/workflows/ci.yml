@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.12"]
+    env:
+      QT_QPA_PLATFORM: offscreen
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Qt system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 \
+            libdbus-1-3 libglib2.0-0
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install
+        run: uv sync --extra dev
+
+      - name: CLI smoke
+        run: uv run kubsat-viewer --help
+
+      - name: black
+        run: uv run black --check .
+
+      - name: flake8
+        run: uv run flake8
+
+      - name: mypy
+        run: uv run mypy kubsat_viewer
+
+      - name: pytest
+        run: uv run pytest

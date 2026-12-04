@@ -1,0 +1,5 @@
+[flake8]
+max-line-length = 100
+# E203/E701/E704 conflict with black formatting.
+extend-ignore = E203, E701, E704
+exclude = .git, .venv, __pycache__, build, dist, samples

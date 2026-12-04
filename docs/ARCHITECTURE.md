@@ -1,0 +1,113 @@
+# Архитектура
+
+## Слои и правило зависимостей
+
+```mermaid
+flowchart TD
+    ui["ui<br/>главное окно"] --> app
+    modes["modes<br/>режимы-плагины"] --> app
+    ui --> modes
+    app["app<br/>Qt-клей: мост, потоки, картинки, настройки"] --> sources
+    sources["sources<br/>Source, реестр, folder"] --> core
+    app --> core
+    modes --> core
+    ui --> core
+    core["core<br/>модели, события, store, контракт, анализ"]
+```
+
+- Зависимости только вниз. Слой может пропускать уровни вниз (`modes -> core`), но никогда не
+  смотрит вверх.
+- `core` и `sources` не импортируют PySide6 (D-002). Это проверяет `tests/test_layers.py`.
+- `cli.py` — точка сборки: знает все слои, но новые источники и режимы в него не вписываются —
+  он берёт их из реестров (D-006).
+
+## Модули
+
+| Модуль | Назначение |
+|---|---|
+| `core/models.py` | Объекты-значения: `DataKind`, `Position`, `SensorData`, `TransferInfo`, `PhotoMeta`, `Photo` |
+| `core/events.py` | События источника: `ItemAdded`, `ItemUpdated`, `ItemRemoved`, `SourceError`; типы `Event`, `Emit` |
+| `core/contract.py` | Разбор JSON по `DATA_CONTRACT.md` и оценка полноты; без исключений |
+| `core/store.py` | `SessionStore` — единственное состояние сессии, подписка на изменения |
+| `core/analysis.py` | Сводка по снимкам и экспорт в CSV |
+| `sources/base.py` | Протокол `Source` и `SourceOpenError` |
+| `sources/registry.py` | Реестр источников: имя → фабрика |
+| `sources/folder.py` | `FolderSource` — обход папки сессии, событие на каждый снимок |
+| `app/bridge.py` | `StoreBridge` — события из любого потока → `store.apply` в GUI-потоке → Qt-сигналы |
+| `app/runner.py` | `SourceRunner` — запуск источника в `QThread`, остановка, смена сессии |
+| `app/images.py` | `ImageLoader` — декодирование в `QThreadPool`, LRU-кэш миниатюр и кадров |
+| `app/settings.py` | Последняя папка и геометрия окна (`QSettings`) |
+| `modes/base.py` | Протокол `ViewMode` и `ModeContext` (что режим получает при создании) |
+| `modes/registry.py` | Реестр режимов |
+| `modes/photo/` | Режим «Фото»: модель списка, просмотр, панель метаданных, сводка |
+| `ui/main_window.py` | Главное окно: меню, вкладки режимов, строка статуса |
+| `cli.py` | Разбор аргументов, логирование, запуск GUI |
+| `exit_codes.py` | Коды выхода |
+| `logging_setup.py` | Лог в файл (`platformdirs`) и в консоль при `-v` |
+
+## Поток данных при открытии папки
+
+```mermaid
+sequenceDiagram
+    participant U as Пользователь
+    participant W as MainWindow
+    participant R as SourceRunner
+    participant T as QThread (рабочий)
+    participant S as FolderSource
+    participant B as StoreBridge
+    participant St as SessionStore
+    participant M as PhotoMode
+
+    U->>W: Файл → Открыть папку
+    W->>R: open("folder", path)
+    R->>R: остановить прежний источник
+    R->>B: clear() → store.clear()
+    R->>S: registry.create("folder", path)
+    R->>T: start
+    T->>S: start(emit)
+    loop каждый снимок
+        S->>B: emit(ItemAdded(photo)) [рабочий поток]
+        B-->>B: queued-сигнал в GUI-поток
+        B->>St: apply(event)
+        St->>B: listener(event)
+        B->>M: item_added(photo)
+    end
+    S-->>T: start() вернулся
+    T->>R: finished
+```
+
+Ключевое: источник ничего не знает о Qt и потоках, он только вызывает `emit`. Переход в
+GUI-поток делает мост; store меняется только там (D-004).
+
+## Как подключится живой источник
+
+1. Новый модуль `sources/<name>.py` с классом, реализующим `Source`: `start(emit)` блокирует
+   рабочий поток, читает транспорт, по мере сборки снимка шлёт `ItemAdded`, затем `ItemUpdated`
+   с новым объектом `Photo` (доля принятого растёт); `stop()` из другого потока прерывает чтение.
+2. Одна строка регистрации в `sources/registry.py`.
+3. Всё остальное — без изменений: `SourceRunner` уже держит источник в отдельном потоке, мост уже
+   доставляет события, модель списка уже обрабатывает `item_updated`.
+
+## Шаблоны
+
+| Шаблон | Где | Зачем |
+|---|---|---|
+| Порты и адаптеры | `sources.base.Source` — порт, `FolderSource` — адаптер | ядро не зависит от того, откуда данные |
+| Плагин + реестр | `sources/registry.py`, `modes/registry.py` | новый источник/режим без правки окна и CLI |
+| Однонаправленный поток событий | источник → `emit` → мост → `store.apply` → подписчики | одна дорога изменений, легко отлаживать |
+| Наблюдатель | `SessionStore.subscribe` | store не знает о своих читателях |
+| Мост store→Qt | `StoreBridge` | превращает вызовы из любого потока в сигналы GUI-потока |
+| Производитель-потребитель на QThread | `SourceRunner` | источник производит события в рабочем потоке, GUI потребляет |
+| Qt Model/View | `PhotoListModel` + `QSortFilterProxyModel` | список поверх store, фильтр без копии данных |
+| Стратегия | декодеры будущих источников (папка, дамп VC0706) за одним `Source` | замена способа получения JPEG |
+| Объект-значение | frozen dataclasses в `core/models.py` | безопасная передача между потоками, обновление = новый объект |
+| Фасад | `SourceRunner.open/stop` | окно не управляет потоками напрямую |
+| LRU-кэш | `ImageLoader` | миниатюры и кадры не декодируются повторно, память ограничена |
+
+## Что сознательно не берём
+
+- **DI-контейнер** — зависимостей мало, они передаются в конструкторах (`ModeContext`).
+- **MVVM-фреймворк** — Qt Model/View и сигналов достаточно.
+- **База данных** — данные сессии уже лежат в файлах, в памяти их сотни, не миллионы.
+- **Глубокое наследование** — `Protocol` вместо абстрактных базовых классов; наследуемся только
+  от классов Qt, где этого требует сам Qt.
