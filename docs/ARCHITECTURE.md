@@ -46,8 +46,8 @@ flowchart TD
 | `core/store.py` | `SessionStore` — единственное состояние сессии, подписка на изменения |
 | `core/analysis.py` | Сводка по снимкам и экспорт в CSV |
 | `sources/base.py` | Протокол `Source` и `SourceOpenError` |
-| `sources/registry.py` | Реестр источников: имя → фабрика |
-| `sources/folder.py` | `FolderSource` — обход папки, выбор декодера по реестру, событие на каждый снимок |
+| `sources/registry.py` | Реестр источников: имя → фабрика `(uri, *, watch)` |
+| `sources/folder.py` | `FolderSource` — обход папки, выбор декодера по реестру, событие на каждый снимок; при `watch` — опрос раз в 0,5 с (D-020) |
 | `app/bridge.py` | `StoreBridge` — события из любого потока → `store.apply` в GUI-потоке → Qt-сигналы |
 | `app/runner.py` | `SourceRunner` — запуск источника в `QThread`, остановка, смена сессии |
 | `app/images.py` | `ImageLoader` — декодирование в `QThreadPool`, LRU-кэш миниатюр и кадров |
@@ -99,7 +99,13 @@ sequenceDiagram
         St->>B: listener(event)
         B->>M: item_added(photo)
     end
-    S-->>T: start() вернулся
+    opt watch (по умолчанию в окне)
+        loop каждые 0,5 с до stop()
+            S->>S: os.stat файлов и их .json
+            S->>B: ItemAdded / ItemUpdated (изменился) / ItemRemoved (пропал)
+        end
+    end
+    S-->>T: start() вернулся (без watch — сразу после обхода)
     T->>R: finished
 ```
 
@@ -128,8 +134,11 @@ flowchart LR
 ```
 
 Источник и загрузчик картинок формата не знают: первый спрашивает реестр, второй берёт байты
-из `Photo.jpeg`. Живой источник (0.4) будет кормить те же байты в `vc0706.Assembler` по мере
-прихода пакетов и слать `ItemUpdated`.
+из `Photo.jpeg`. Пока программа приёма дописывает `0007.vc0706`, папка со слежением раз в
+0,5 с декодирует его заново и шлёт `ItemUpdated`: режим «Фото» обновляет кадр, карту докачки и
+процент на месте, не сбрасывая зум и выделение, а загрузчик показывает прежнюю картинку, пока
+не готова новая. Живой источник (0.4) будет кормить те же байты в `vc0706.Assembler` по мере
+прихода пакетов и слать те же `ItemUpdated`.
 
 ## Как подключится живой источник
 

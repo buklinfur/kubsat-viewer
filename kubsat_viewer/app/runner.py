@@ -50,21 +50,27 @@ class SourceRunner(QObject):
         self._stuck: list[_SourceThread] = []
         self.source_name: str | None = None
         self.uri: str | None = None
+        self.watch = False  # the option the current source was opened with
 
     @property
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.isRunning()
 
-    def open(self, name: str, uri: str) -> None:
+    @property
+    def watching(self) -> bool:
+        """The current source is running and keeps delivering changes."""
+        return self.watch and self.is_running
+
+    def open(self, name: str, uri: str, *, watch: bool = False) -> None:
         """Replace the current session with source ``name`` at ``uri``.
 
         Raises ``KeyError`` (unknown source) or ``SourceOpenError``; in both cases the
         current session keeps running.
         """
-        source = registry.create(name, uri)
+        source = registry.create(name, uri, watch=watch)
         self.stop()
         self._bridge.clear()
-        self.source_name, self.uri = name, uri
+        self.source_name, self.uri, self.watch = name, uri, watch
         thread = _SourceThread(source, self._bridge.emitter(), self)
         thread.finished.connect(lambda t=thread: self._on_thread_finished(t))
         thread.finished.connect(thread.deleteLater)

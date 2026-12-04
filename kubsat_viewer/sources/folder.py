@@ -2,15 +2,28 @@
 
 Layout and rules: docs/DATA_CONTRACT.md. The source answers "where are the bytes"; the
 format is decided by ``decoders.registry`` from the first bytes and the extension.
+
 Invariants:
-- Emits one ``ItemAdded`` per decodable file, root folder first, then ``photos/``, each in
-  name order, so repeated scans produce the same sequence.
+- The first scan emits one ``ItemAdded`` per decodable file, root folder first, then
+  ``photos/``, each in name order, so repeated scans produce the same sequence.
+- With ``watch`` the folder is then polled every ``POLL_INTERVAL`` seconds (D-020) until
+  ``stop()``: a new file -> ``ItemAdded``; a changed file or a changed/added/removed
+  ``.json`` -> the file is decoded again and ``ItemUpdated`` is emitted if the photo differs;
+  a vanished file -> ``ItemRemoved``. Unchanged files are never read again. A file that is
+  being written is decoded as it is: decoders tolerate partial data.
+- A change is noticed by ``(size, mtime_ns, inode)`` from ``os.stat`` taken *before* reading,
+  so a file that changes while it is read is read again on the next poll. ``os.stat``, not
+  the cached ``DirEntry.stat``: on Windows the directory entry of a file another process
+  keeps open is updated lazily.
 - ``<stem>.json`` next to any decodable file is its metadata; ``*.json`` files themselves
   and ``*.tmp`` files (half-written, see the atomic write rule) are never offered to
   decoders. Files no decoder knows are skipped with a debug log line.
 - File-system problems become ``SourceError`` events; a file that cannot be read is
-  skipped with a ``SourceError``, while unreadable metadata only adds a warning. A decoder
-  that raises despite its contract is reported the same way and never stops the scan.
+  skipped with a ``SourceError`` (once per state of the file, not on every poll), while
+  unreadable metadata only adds a warning. A decoder that raises despite its contract is
+  reported the same way and never stops the scan. A folder that cannot be listed while
+  watching removes nothing: its photos stay until it can be listed again.
+- ``stop()`` ends a scan or the waiting between polls at once.
 """
 
 from __future__ import annotations
@@ -19,11 +32,12 @@ import dataclasses
 import logging
 import os
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from kubsat_viewer.core.contract import parse_meta
-from kubsat_viewer.core.events import Emit, ItemAdded, SourceError
-from kubsat_viewer.core.models import Photo
+from kubsat_viewer.core.events import Emit, ItemAdded, ItemRemoved, ItemUpdated, SourceError
+from kubsat_viewer.core.models import DataKind, Photo
 from kubsat_viewer.decoders import registry as decoders
 from kubsat_viewer.decoders.base import HEAD_SIZE, Decoder
 from kubsat_viewer.sources.base import SourceOpenError
@@ -33,6 +47,7 @@ log = logging.getLogger(__name__)
 PHOTOS_SUBDIR = "photos"
 META_SUFFIX = ".json"
 TEMP_SUFFIX = ".tmp"
+POLL_INTERVAL = 0.5  # seconds between polls while watching; read at every wait (tests patch it)
 
 
 def read_head(path: Path) -> bytes:
@@ -68,29 +83,74 @@ def load_photo(root: Path, path: Path, meta_file: Path | None, decoder: Decoder)
     )
 
 
+_Stamp = tuple[int, int, int]  # size, mtime_ns, inode
+
+
+def _stamp(path: Path) -> _Stamp:
+    st = os.stat(path)
+    return (st.st_size, st.st_mtime_ns, st.st_ino)
+
+
+@dataclass(frozen=True)
+class _Known:
+    stamps: tuple[_Stamp, _Stamp | None]  # the file and its metadata when it was read
+    photo: Photo
+
+
 class FolderSource:
     name = "folder"
 
-    def __init__(self, uri: str) -> None:
+    def __init__(self, uri: str, *, watch: bool = False) -> None:
         self.root = Path(uri)
         if not self.root.is_dir():
             raise SourceOpenError(f"not a folder: {self.root}")
+        self.watch = watch
         self._stopped = threading.Event()
+        self._known: dict[Path, _Known] = {}
+        # Files left out at a given state: unreadable/failing ones (already reported) and
+        # ones no decoder knows. They are looked at again only when the state changes.
+        self._skipped: dict[Path, tuple[_Stamp, _Stamp | None]] = {}
+        self._unlisted: set[Path] = set()  # folders whose listing failed while watching
 
     def stop(self) -> None:
         self._stopped.set()
 
     def start(self, emit: Emit) -> None:
         log.info("Scanning %s", self.root)
-        count = 0
-        for directory in self._directories(emit):
-            if self._stopped.is_set():
-                break
-            count += self._scan_directory(directory, emit)
+        count = self._poll(emit, initial=True)
         stopped = " (stopped)" if self._stopped.is_set() else ""
         log.info("Scan of %s finished: %d photos%s", self.root, count, stopped)
+        if not self.watch or self._stopped.is_set():
+            return
+        log.info("Watching %s every %.1f s", self.root, POLL_INTERVAL)
+        while not self._stopped.wait(POLL_INTERVAL):
+            self._poll(emit, initial=False)
+        log.info("Stopped watching %s", self.root)
 
-    def _directories(self, emit: Emit) -> list[Path]:
+    def _poll(self, emit: Emit, *, initial: bool) -> int:
+        """One pass over the folders; returns how many photos were added."""
+        directories = self._directories(emit, initial)
+        if directories is None:
+            return 0
+        seen: set[Path] = set()
+        added = 0
+        for directory in directories:
+            if self._stopped.is_set():
+                return added
+            entries = self._list(directory, emit, initial)
+            if entries is None:
+                continue
+            added += self._scan_entries(entries, seen, emit)
+        if self._stopped.is_set():
+            return added
+        for path in sorted(p for p in self._known if p not in seen):
+            if path.parent not in self._unlisted:
+                emit(ItemRemoved(DataKind.PHOTO, self._known.pop(path).photo.id))
+        for path in [p for p in self._skipped if p not in seen]:
+            del self._skipped[path]
+        return added
+
+    def _directories(self, emit: Emit, initial: bool) -> list[Path] | None:
         try:
             subdirs = sorted(
                 entry.path
@@ -98,20 +158,31 @@ class FolderSource:
                 if entry.name.lower() == PHOTOS_SUBDIR and entry.is_dir()
             )
         except OSError as exc:
-            emit(SourceError(f"cannot list folder: {exc.strerror}", str(self.root), fatal=True))
-            return []
+            if initial:
+                emit(SourceError(f"cannot list folder: {exc.strerror}", str(self.root), fatal=True))
+            elif self.root not in self._unlisted:
+                log.warning("Cannot list %s: %s", self.root, exc.strerror)
+            self._unlisted.add(self.root)
+            return None
+        self._unlisted.discard(self.root)
         return [self.root, *(Path(p) for p in subdirs)]
 
-    def _scan_directory(self, directory: Path, emit: Emit) -> int:
+    def _list(self, directory: Path, emit: Emit, initial: bool) -> list[os.DirEntry[str]] | None:
         try:
             entries = sorted(os.scandir(directory), key=lambda e: e.name)
         except OSError as exc:
-            emit(SourceError(f"cannot list folder: {exc.strerror}", str(directory)))
-            return 0
+            if directory not in self._unlisted:
+                emit(SourceError(f"cannot list folder: {exc.strerror}", str(directory)))
+            self._unlisted.add(directory)
+            return None
+        self._unlisted.discard(directory)
+        return entries
+
+    def _scan_entries(self, entries: list[os.DirEntry[str]], seen: set[Path], emit: Emit) -> int:
         json_files = {
             e.name.lower(): Path(e.path) for e in entries if e.name.lower().endswith(META_SUFFIX)
         }
-        count = 0
+        added = 0
         for entry in entries:
             if self._stopped.is_set():
                 break
@@ -121,19 +192,55 @@ class FolderSource:
             try:
                 if not entry.is_file():
                     continue
-                decoder = decoders.find(path, read_head(path))
-                if decoder is None:
-                    log.debug("No decoder for %s, skipped", path)
-                    continue
+                seen.add(path)
                 meta_file = json_files.get(f"{path.stem}{META_SUFFIX}".lower())
-                photo = load_photo(self.root, path, meta_file, decoder)
-            except OSError as exc:
-                emit(SourceError(f"cannot read file: {exc.strerror or exc}", str(path)))
+                stamps = (_stamp(path), self._meta_stamp(meta_file))
+            except OSError:
+                continue  # vanished between listing and stat; the next poll decides
+            known = self._known.get(path)
+            if (known is not None and known.stamps == stamps) or self._skipped.get(path) == stamps:
                 continue
-            except Exception as exc:
-                log.exception("Decoder failed on %s", path)
-                emit(SourceError(f"decoder failed: {exc}", str(path)))
+            photo = self._load(path, meta_file, stamps, emit)
+            if photo is None:
+                if known is not None:  # was a photo, no longer decodable or readable
+                    del self._known[path]
+                    emit(ItemRemoved(DataKind.PHOTO, known.photo.id))
                 continue
-            emit(ItemAdded(photo))
-            count += 1
-        return count
+            self._known[path] = _Known(stamps, photo)
+            if known is None:
+                emit(ItemAdded(photo))
+                added += 1
+            elif photo != known.photo:
+                emit(ItemUpdated(photo))
+        return added
+
+    @staticmethod
+    def _meta_stamp(meta_file: Path | None) -> _Stamp | None:
+        if meta_file is None:
+            return None
+        try:
+            return _stamp(meta_file)
+        except OSError:
+            return None  # load_photo reports it as a warning
+
+    def _load(
+        self, path: Path, meta_file: Path | None, stamps: tuple[_Stamp, _Stamp | None], emit: Emit
+    ) -> Photo | None:
+        try:
+            decoder = decoders.find(path, read_head(path))
+            if decoder is None:
+                log.debug("No decoder for %s, skipped", path)
+                self._skipped[path] = stamps
+                return None
+            photo = load_photo(self.root, path, meta_file, decoder)
+        except OSError as exc:
+            emit(SourceError(f"cannot read file: {exc.strerror or exc}", str(path)))
+            self._skipped[path] = stamps
+            return None
+        except Exception as exc:
+            log.exception("Decoder failed on %s", path)
+            emit(SourceError(f"decoder failed: {exc}", str(path)))
+            self._skipped[path] = stamps
+            return None
+        self._skipped.pop(path, None)
+        return photo

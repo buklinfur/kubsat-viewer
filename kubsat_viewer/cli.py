@@ -33,12 +33,18 @@ def build_parser() -> argparse.ArgumentParser:
         choices=sources.available(),
         help="source type (default: folder)",
     )
+    parser.add_argument(
+        "--no-watch",
+        dest="watch",
+        action="store_false",
+        help="load the session once instead of following new and growing files",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="log to the console too")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
 
-def run_gui(path: Path | None, source: str) -> int:
+def run_gui(path: Path | None, source: str, watch: bool = True) -> int:
     from PySide6.QtWidgets import QApplication
 
     from kubsat_viewer.ui.main_window import MainWindow
@@ -49,7 +55,7 @@ def run_gui(path: Path | None, source: str) -> int:
     window = MainWindow()
     if path is not None:
         try:
-            window.open_path(path, source)
+            window.open_path(path, source, watch=watch)
         except SourceOpenError as exc:
             log.error("Cannot open %s: %s", path, exc)
             return exit_codes.ERR_SOURCE
@@ -74,7 +80,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         log.error("Not a folder: %s", path)
         return exit_codes.ERR_INVALID_INPUT
     try:
-        return run_gui(path, args.source)
+        return run_gui(path, args.source, args.watch)
     except ImportError as exc:
         log.error("Qt is not available: %s", exc)
         return exit_codes.ERR_RUNTIME

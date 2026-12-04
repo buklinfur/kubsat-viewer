@@ -7,6 +7,9 @@ Invariants:
 - ``stop()`` may be called from any thread, before, during or after ``start`` and any
   number of times. A source object is single-use: after ``stop`` it is not restarted.
 - Construction validates the URI and raises ``SourceOpenError`` if it cannot work at all.
+- ``watch`` asks the source to keep delivering changes after what is there now (a folder
+  is polled); a source that is live anyway ignores it. With ``watch=False`` a finite
+  source returns from ``start`` when it has delivered everything.
 """
 
 from __future__ import annotations
@@ -29,3 +32,9 @@ class Source(Protocol):
     def start(self, emit: Emit) -> None: ...
 
     def stop(self) -> None: ...
+
+
+class SourceFactory(Protocol):
+    """What the registry stores: usually the source class itself."""
+
+    def __call__(self, uri: str, *, watch: bool) -> Source: ...

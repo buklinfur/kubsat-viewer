@@ -13,8 +13,9 @@ from kubsat_viewer.sources.folder import FolderSource
 class DummySource:
     name = "dummy"
 
-    def __init__(self, uri: str) -> None:
+    def __init__(self, uri: str, *, watch: bool = False) -> None:
         self.uri = uri
+        self.watch = watch
 
     def start(self, emit: Emit) -> None:
         pass
@@ -55,7 +56,14 @@ def test_register_new_source() -> None:
     registry.register("dummy", DummySource)
     assert registry.available() == ["dummy", "folder"]
     source = registry.create("dummy", "uri")
-    assert isinstance(source, DummySource) and source.uri == "uri"
+    assert isinstance(source, DummySource) and source.uri == "uri" and not source.watch
+    watching = registry.create("dummy", "uri", watch=True)
+    assert isinstance(watching, DummySource) and watching.watch
+
+
+def test_folder_gets_the_watch_option(tmp_path: Path) -> None:
+    source = registry.create("folder", str(tmp_path), watch=True)
+    assert isinstance(source, FolderSource) and source.watch
 
 
 @pytest.mark.usefixtures("clean_registry")

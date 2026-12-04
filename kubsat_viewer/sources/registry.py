@@ -1,4 +1,4 @@
-"""Registry of source types: name -> factory taking a URI.
+"""Registry of source types: name -> factory taking a URI and the ``watch`` option.
 
 Invariants: names are unique; built-in sources are registered at import time below, one
 line each. Adding a source never requires changes outside its module and that line.
@@ -6,12 +6,8 @@ line each. Adding a source never requires changes outside its module and that li
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-from kubsat_viewer.sources.base import Source
+from kubsat_viewer.sources.base import Source, SourceFactory
 from kubsat_viewer.sources.folder import FolderSource
-
-SourceFactory = Callable[[str], Source]
 
 _factories: dict[str, SourceFactory] = {}
 
@@ -22,14 +18,14 @@ def register(name: str, factory: SourceFactory) -> None:
     _factories[name] = factory
 
 
-def create(name: str, uri: str) -> Source:
+def create(name: str, uri: str, *, watch: bool = False) -> Source:
     """Instantiate a source. Raises ``KeyError`` for an unknown name and lets
     ``SourceOpenError`` from the factory propagate."""
     try:
         factory = _factories[name]
     except KeyError:
         raise KeyError(f"unknown source {name!r}; available: {', '.join(available())}") from None
-    return factory(uri)
+    return factory(uri, watch=watch)
 
 
 def available() -> list[str]:

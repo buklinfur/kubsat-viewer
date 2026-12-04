@@ -28,8 +28,12 @@ _Index = QModelIndex | QPersistentModelIndex
 
 
 def status_text(photo: Photo) -> str:
+    receiving = photo.meta.transfer is not None and photo.meta.transfer.in_progress
     if photo.is_complete:
         status = "полный"
+    elif receiving:
+        # The writer announced a start and no end yet (contract v2): still arriving.
+        status = "приём…" + (f" {photo.completeness:.0%}" if photo.completeness is not None else "")
     elif photo.completeness is not None:
         status = f"частичный {photo.completeness:.0%}"
     else:
@@ -116,16 +120,16 @@ class PhotoListModel(QAbstractListModel):
             return
         old = self.row_of(item.id)
         new = self._store_order().index(item.id)
-        if old == new:
-            index = self.index(old)
-            self.dataChanged.emit(index, index)
-            return
-        self.beginRemoveRows(QModelIndex(), old, old)
-        del self._ids[old]
-        self.endRemoveRows()
-        self.beginInsertRows(QModelIndex(), new, new)
-        self._ids.insert(new, item.id)
-        self.endInsertRows()
+        if old != new:
+            # A move, not remove + insert: views keep the selection on the moved row.
+            self.beginMoveRows(
+                QModelIndex(), old, old, QModelIndex(), new + 1 if new > old else new
+            )
+            del self._ids[old]
+            self._ids.insert(new, item.id)
+            self.endMoveRows()
+        index = self.index(new)
+        self.dataChanged.emit(index, index)
 
     def _on_removed(self, kind: object, item_id: str) -> None:
         row = self.row_of(item_id)

@@ -61,7 +61,7 @@ def test_failed_open_keeps_current_session(
 class _Crashing:
     name = "crashing"
 
-    def __init__(self, uri: str) -> None:
+    def __init__(self, uri: str, *, watch: bool = False) -> None:
         pass
 
     def start(self, emit: Emit) -> None:

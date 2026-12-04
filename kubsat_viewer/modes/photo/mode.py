@@ -1,7 +1,9 @@
 """PhotoMode: assembles the photo list, viewer, metadata and summary panels.
 
 Invariants: the selected photo is tracked by id only and always re-read from the store;
-the summary is recomputed from the store (debounced) after every change.
+the summary is recomputed from the store (debounced) after every change. An update of the
+selected photo (a frame still being received) refreshes its panels and image in place: the
+old image stays until the new one is decoded, zoom and selection are kept.
 """
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ from __future__ import annotations
 from PySide6.QtCore import QItemSelection, QModelIndex, QSize, Qt, QTimer
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -52,6 +55,8 @@ class PhotoMode:
         self.list_view.setUniformItemSizes(True)
         self.list_view.setSpacing(2)
         self.list_view.selectionModel().selectionChanged.connect(self._on_selection)
+        self.follow_new = QCheckBox("Следовать за новым снимком")
+        self.follow_new.setToolTip("Выбирать каждый снимок, который появился в сессии")
 
         self.viewer = ImageView()
         fit_button = QPushButton("Вписать")
@@ -71,6 +76,7 @@ class PhotoMode:
         filter_row.addWidget(self.target_combo, 1)
         left_layout.addLayout(filter_row)
         left_layout.addWidget(self.list_view)
+        left_layout.addWidget(self.follow_new)
 
         center = QWidget()
         center_layout = QVBoxLayout(center)
@@ -104,8 +110,8 @@ class PhotoMode:
         self._refresh_timer.timeout.connect(self.refresh_summary)
 
         bridge = context.bridge
-        for signal in (bridge.item_added, bridge.item_updated):
-            signal.connect(self._on_item_changed)
+        bridge.item_added.connect(self._on_item_added)
+        bridge.item_updated.connect(self._on_item_changed)
         bridge.item_removed.connect(lambda _kind, item_id: self._on_item_gone(item_id))
         bridge.cleared.connect(lambda: self._on_item_gone(None))
         context.images.ready.connect(self._on_image_ready)
@@ -162,7 +168,8 @@ class PhotoMode:
             self._current_id = new_id if isinstance(new_id, str) else None
             self._show_current()
 
-    def _show_current(self) -> None:
+    def _show_current(self, *, keep_image: bool = False) -> None:
+        """Show the selected photo; ``keep_image`` leaves the current image until a new one."""
         photo = self.current_photo
         self.meta_panel.show_photo(photo)
         self.chunk_bar.show_photo(photo)
@@ -178,14 +185,29 @@ class PhotoMode:
         if image is not None:
             self.viewer.set_image(image)
         elif failure is not None:
-            self.viewer.show_message(f"Не удалось показать снимок:\n{failure}")
-        else:
+            self._show_failure(photo, failure)
+        elif not (keep_image and self.viewer.has_image):
             self.viewer.show_message("Загрузка…")
+
+    def _show_failure(self, photo: Photo, message: str) -> None:
+        if photo.is_complete:
+            self.viewer.show_message(f"Не удалось показать снимок:\n{message}")
+        else:
+            # A frame that has just started arriving has too few bytes for any picture.
+            shown = len(photo.jpeg) if photo.jpeg is not None else 0
+            self.viewer.show_message(
+                f"Принято {shown} байт начала кадра,\nизображение появится позже"
+            )
+
+    def _on_item_added(self, item: object) -> None:
+        self._refresh_timer.start()
+        if isinstance(item, Photo) and self.follow_new.isChecked():
+            self.select(item.id)
 
     def _on_item_changed(self, item: object) -> None:
         self._refresh_timer.start()
         if isinstance(item, Photo) and item.id == self._current_id:
-            self._show_current()
+            self._show_current(keep_image=True)
 
     def _on_item_gone(self, item_id: str | None) -> None:
         self._refresh_timer.start()
@@ -198,8 +220,9 @@ class PhotoMode:
             self.viewer.set_image(image)
 
     def _on_image_failed(self, item_id: str, size: int, message: str) -> None:
-        if size == FULL and item_id == self._current_id:
-            self.viewer.show_message(f"Не удалось показать снимок:\n{message}")
+        photo = self.current_photo
+        if size == FULL and photo is not None and item_id == photo.id:
+            self._show_failure(photo, message)
 
     def _export(self) -> None:
         export_summary_dialog(self._widget, self._ctx.store, self._ctx.settings)

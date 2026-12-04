@@ -55,6 +55,25 @@ def test_request_then_cached(qtbot: QtBot, loader: ImageLoader, sample_session: 
     assert p.kind is DataKind.PHOTO
 
 
+def test_updated_item_keeps_its_old_image_until_the_new_one(
+    qtbot: QtBot, loader: ImageLoader, sample_session: Path
+) -> None:
+    p = make_photo("img_0001.jpg")
+    p = type(p)(**{**p.__dict__, "path": sample_session / "img_0001.jpg"})
+    with qtbot.waitSignal(loader.ready, timeout=5000):
+        loader.request(p, FULL)
+    old = loader.cached(p.id, FULL)
+    assert old is not None
+    loader.invalidate(p.id)  # the frame grew
+    assert loader.cached(p.id, FULL) is None and loader.stale(p.id, FULL) is old
+    with qtbot.waitSignal(loader.ready, timeout=5000):
+        assert loader.request(p, FULL) is old  # shown while the new one is decoded
+    assert loader.stale(p.id, FULL) is None and loader.cached(p.id, FULL) is not None
+    loader.invalidate(p.id)
+    loader.forget(p.id)  # removed: nothing kept
+    assert loader.stale(p.id, FULL) is None
+
+
 def test_failure_is_reported_once(qtbot: QtBot, loader: ImageLoader, tmp_path: Path) -> None:
     bad = tmp_path / "bad.jpg"
     bad.write_bytes(b"garbage")

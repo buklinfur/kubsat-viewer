@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -11,10 +13,18 @@ from pytestqt.qtbot import QtBot
 
 from kubsat_viewer.app.images import FULL
 from kubsat_viewer.core.analysis import TransferTotals
-from kubsat_viewer.core.models import DataKind
+from kubsat_viewer.core.events import ItemAdded, ItemUpdated
+from kubsat_viewer.core.models import DataKind, Photo, TransferInfo
+from kubsat_viewer.sources import folder as folder_module
 from kubsat_viewer.modes.photo import PhotoMode
+from kubsat_viewer.modes.photo.model import IdRole, status_text
 from kubsat_viewer.modes.photo.panels import format_duration, format_transfer_totals
 from kubsat_viewer.ui.main_window import MainWindow
+from tests.factories import T0
+from tests.factories import photo as make_photo
+from tests.vc0706.conftest import make_jpeg
+from vc0706 import MAGIC
+from vc0706.testing import offsets_record
 
 
 def photo_mode(window: MainWindow) -> PhotoMode:
@@ -25,7 +35,7 @@ def photo_mode(window: MainWindow) -> PhotoMode:
 
 def load(qtbot: QtBot, window: MainWindow, folder: Path) -> PhotoMode:
     with qtbot.waitSignal(window.runner.finished, timeout=5000):
-        window.open_path(folder)
+        window.open_path(folder, watch=False)
     mode = photo_mode(window)
     qtbot.waitUntil(lambda: mode.model.rowCount() == window.store.count(DataKind.PHOTO) > 0)
     return mode
@@ -91,7 +101,7 @@ def test_vc0706_frames_show_image_and_transfer_map(
     assert not mode.chunk_bar.isHidden()
     text = mode.chunk_bar.label.text()
     assert text.startswith("Принято 6") and "из" in text and "байт" in text
-    assert mode.meta_panel.rows()["Снимок"]["Статус"].startswith("частичный 6")
+    assert mode.meta_panel.rows()["Снимок"]["Статус"].startswith("приём… 6")  # no finished_at
     qtbot.waitUntil(lambda: window.images.cached("photos/img_0013.vc0706", FULL) is not None)
 
 
@@ -128,3 +138,83 @@ def test_transfer_totals_line() -> None:
     line = format_transfer_totals(TransferTotals(3, 61440, 1024.0, 60.0, 0.065))
     assert line == "Передача: 3 сн. · 61 440 байт за 17 мин 4 с · 60 Б/с · повторов 6%"
     assert format_duration(3725) == "1 ч 2 мин 5 с" and format_duration(9.4) == "9 с"
+
+
+def test_watched_photo_grows_in_the_window(
+    qtbot: QtBot, window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(folder_module, "POLL_INTERVAL", 0.02)
+    jpeg = make_jpeg(7, (320, 240))
+    chunks = [jpeg[o : o + 64] for o in range(0, len(jpeg), 64)]
+    transfer = {"bytes_expected": len(jpeg), "started_at": "2026-12-04T10:00:00+07:00"}
+    (tmp_path / "0001.json").write_text(json.dumps({"transfer": transfer}), encoding="utf-8")
+    data = tmp_path / "0001.vc0706"
+    data.write_bytes(MAGIC + b"".join(offsets_record(i * 64, c) for i, c in enumerate(chunks[:40])))
+    window.show()
+    window.open_path(tmp_path)  # watching is the default
+    assert window.watch_action.isChecked()
+    mode = photo_mode(window)
+    qtbot.waitUntil(lambda: mode.model.rowCount() == 1, timeout=5000)
+    qtbot.waitUntil(lambda: "слежение" in window.source_label.text())
+    assert mode.select("0001.vc0706")
+    qtbot.waitUntil(lambda: mode.viewer.has_image, timeout=5000)
+    assert mode.meta_panel.rows()["Снимок"]["Статус"].startswith("приём… ")
+    mode.viewer.zoom_by(2.0)
+    zoom = mode.viewer.zoom
+
+    def current() -> Photo:
+        photo = mode.current_photo
+        assert photo is not None
+        return photo
+
+    first_share = current().completeness or 0.0
+    with data.open("ab") as fh:
+        fh.write(b"".join(offsets_record(i * 64, c) for i, c in enumerate(chunks) if i >= 40))
+    qtbot.waitUntil(lambda: current().is_complete, timeout=5000)
+    assert first_share < 1.0
+    qtbot.waitUntil(lambda: window.images.cached("0001.vc0706", FULL) is not None, timeout=5000)
+    assert mode.viewer.has_image and mode.viewer.zoom == zoom  # zoom kept
+    assert mode.current_photo is not None and mode.current_photo.id == "0001.vc0706"
+    assert mode.chunk_bar.isHidden()
+
+    window.watch_action.setChecked(False)  # stops the source, keeps the session
+    qtbot.waitUntil(lambda: "готово" in window.source_label.text())
+    assert window.store.count(DataKind.PHOTO) == 1 and not window.runner.is_running
+
+
+def test_follow_new_photo(
+    qtbot: QtBot, window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(folder_module, "POLL_INTERVAL", 0.02)
+    (tmp_path / "a.jpg").write_bytes(make_jpeg(1))
+    window.open_path(tmp_path, watch=True)
+    mode = photo_mode(window)
+    qtbot.waitUntil(lambda: mode.model.rowCount() == 1, timeout=5000)
+    assert mode.current_photo is None and not mode.follow_new.isChecked()
+    mode.follow_new.setChecked(True)
+    (tmp_path / "b.jpg").write_bytes(make_jpeg(2))
+    qtbot.waitUntil(lambda: mode.current_photo is not None, timeout=5000)
+    assert mode.current_photo is not None and mode.current_photo.id == "b.jpg"
+
+
+def test_update_that_moves_a_row_keeps_the_selection(qtbot: QtBot, window: MainWindow) -> None:
+    early, late = T0, T0 + timedelta(hours=1)
+    emit = window.bridge.emitter()
+    emit(ItemAdded(make_photo("a.jpg", taken_at=early)))
+    emit(ItemAdded(make_photo("b.jpg", taken_at=late)))
+    mode = photo_mode(window)
+    qtbot.waitUntil(lambda: mode.model.rowCount() == 2)
+    assert mode.select("a.jpg") and mode.model.row_of("a.jpg") == 0
+    emit(ItemUpdated(make_photo("a.jpg", taken_at=late + timedelta(hours=1), target="moon")))
+    qtbot.waitUntil(lambda: mode.model.row_of("a.jpg") == 1)
+    assert mode.current_photo is not None and mode.current_photo.meta.target == "moon"
+    assert mode.list_view.currentIndex().data(IdRole) == "a.jpg"
+
+
+def test_status_text_of_a_frame_being_received() -> None:
+    receiving = TransferInfo(bytes_expected=100, started_at=T0)
+    p = make_photo("r.vc0706", complete=False, transfer=receiving)
+    assert status_text(p) == "приём… 50%"
+    done = TransferInfo(bytes_expected=100, started_at=T0, finished_at=T0)
+    assert status_text(make_photo("d.vc0706", complete=False, transfer=done)) == "частичный 50%"
+    assert status_text(make_photo("ok.jpg", transfer=receiving)) == "полный"

@@ -2,7 +2,9 @@
 
 Invariants: the window owns the session objects (store, bridge, runner, image loader) and
 knows modes and sources only through their registries. Closing the window stops the
-source and waits for background decoding before Qt objects are destroyed.
+source and waits for background decoding before Qt objects are destroyed. The "watch"
+menu item always shows the option the current session runs with: unchecking it stops the
+source and keeps what was loaded, checking it opens the same session again with watching.
 """
 
 from __future__ import annotations
@@ -82,22 +84,49 @@ class MainWindow(QMainWindow):
         open_action = QAction("&Открыть папку…", self)
         open_action.setShortcut(QKeySequence.StandardKey.Open)
         open_action.triggered.connect(self.open_folder_dialog)
+        self.watch_action = QAction("&Следить за папкой", self)
+        self.watch_action.setCheckable(True)
+        self.watch_action.setChecked(True)
+        self.watch_action.setToolTip("Показывать новые и дописанные снимки по мере приёма")
+        self.watch_action.toggled.connect(self._on_watch_toggled)
         self.export_action = QAction("&Экспорт сводки…", self)
         self.export_action.triggered.connect(self.export_summary)
         quit_action = QAction("В&ыход", self)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
         menu.addAction(open_action)
+        menu.addAction(self.watch_action)
         menu.addAction(self.export_action)
         menu.addSeparator()
         menu.addAction(quit_action)
 
     # --- actions -------------------------------------------------------------------------
 
-    def open_path(self, path: Path, source: str = "folder") -> None:
-        """Open a session. Raises ``KeyError`` or ``SourceOpenError``; the old session stays."""
-        self.runner.open(source, str(path))
+    def open_path(self, path: Path, source: str = "folder", watch: bool | None = None) -> None:
+        """Open a session. Raises ``KeyError`` or ``SourceOpenError``; the old session stays.
+
+        ``watch=None`` takes the state of the "watch" menu item.
+        """
+        watch = self.watch_action.isChecked() if watch is None else watch
+        self.runner.open(source, str(path), watch=watch)
         self.settings.last_folder = path
+        self.watch_action.blockSignals(True)
+        self.watch_action.setChecked(watch)
+        self.watch_action.blockSignals(False)
+
+    def _on_watch_toggled(self, checked: bool) -> None:
+        if self.runner.uri is None or self.runner.source_name is None:
+            return
+        if not checked:
+            self.runner.stop()
+            self.runner.watch = False
+            self.refresh_status()
+            return
+        try:
+            self.open_path(Path(self.runner.uri), self.runner.source_name, watch=True)
+        except (KeyError, SourceOpenError) as exc:
+            log.error("Cannot reopen %s: %s", self.runner.uri, exc)
+            QMessageBox.warning(self, "Слежение", f"Не удалось открыть заново:\n{exc}")
 
     def open_folder_dialog(self) -> None:
         start = str(self.settings.last_folder or Path.home())
@@ -123,7 +152,10 @@ class MainWindow(QMainWindow):
         if self.runner.uri is None:
             self.source_label.setText("Нет открытой сессии")
         else:
-            state = "загрузка…" if self.runner.is_running else "готово"
+            if self.runner.watching:
+                state = "слежение"
+            else:
+                state = "загрузка…" if self.runner.is_running else "готово"
             self.source_label.setText(f"{self.runner.source_name}: {self.runner.uri} ({state})")
         count = self.store.count(DataKind.PHOTO)
         self.count_label.setText(f"Снимков: {count}")

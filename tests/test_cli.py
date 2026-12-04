@@ -47,3 +47,13 @@ def test_setup_logging_writes_file_and_is_idempotent(tmp_path: Path) -> None:
     for handler in ours:
         handler.flush()
     assert "hello" in path.read_text(encoding="utf-8")
+
+
+def test_watch_is_on_by_default_and_can_be_switched_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(cli, "run_gui", lambda *args: calls.append(args) or exit_codes.SUCCESS)
+    assert cli.main([str(tmp_path)]) == exit_codes.SUCCESS
+    assert cli.main([str(tmp_path), "--no-watch"]) == exit_codes.SUCCESS
+    assert calls == [(tmp_path, "folder", True), (tmp_path, "folder", False)]
