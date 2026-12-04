@@ -1,4 +1,6 @@
-"""Parsing of photo metadata according to docs/DATA_CONTRACT.md (version 1).
+"""Parsing of photo metadata JSON according to docs/DATA_CONTRACT.md (version 1).
+
+Only the JSON part of the contract lives here; image formats belong to ``decoders``.
 
 Invariants: no function here raises on bad input. Every value that is dropped produces
 exactly one human-readable warning naming its dotted path; unknown fields are kept in
@@ -16,7 +18,6 @@ from types import MappingProxyType
 from kubsat_viewer.core.models import PhotoMeta, Position, SensorData, TransferInfo
 
 CONTRACT_VERSION = 1
-JPEG_EOI = b"\xff\xd9"
 
 _KNOWN_TOP = {"contract", "taken_at", "target", "position", "sensors", "transfer"}
 _KNOWN_POSITION = {"lat", "lon", "alt_m"}
@@ -205,26 +206,3 @@ def parse_meta(raw: bytes | None) -> PhotoMeta:
         extra=MappingProxyType(ctx.extra),
         warnings=tuple(ctx.warnings),
     )
-
-
-def assess_completeness(
-    transfer: TransferInfo | None, file_has_eoi: bool
-) -> tuple[float | None, bool, tuple[str, ...]]:
-    """Return ``(completeness, is_complete, warnings)`` per the contract's completeness rules.
-
-    ``file_has_eoi`` tells whether the JPEG file ends with the FFD9 marker.
-    """
-    if (
-        transfer is not None
-        and transfer.bytes_expected is not None
-        and transfer.bytes_received is not None
-        and transfer.bytes_expected > 0
-    ):
-        fraction = min(1.0, transfer.bytes_received / transfer.bytes_expected)
-        if fraction < 1.0:
-            got, total = transfer.bytes_received, transfer.bytes_expected
-            return fraction, False, (f"partial transfer: {got} of {total} bytes received",)
-        return 1.0, True, ()
-    if file_has_eoi:
-        return 1.0, True, ()
-    return None, False, ("JPEG is truncated: no FFD9 end marker",)

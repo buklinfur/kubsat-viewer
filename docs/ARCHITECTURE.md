@@ -8,7 +8,9 @@ flowchart TD
     modes["modes<br/>режимы-плагины"] --> app
     ui --> modes
     app["app<br/>Qt-клей: мост, потоки, картинки, настройки"] --> sources
-    sources["sources<br/>Source, реестр, folder"] --> core
+    sources["sources<br/>«откуда байты»: Source, реестр, folder"] --> decoders
+    decoders["decoders<br/>«что за байты»: Decoder, реестр, jpeg"] --> core
+    sources --> core
     app --> core
     modes --> core
     ui --> core
@@ -17,9 +19,13 @@ flowchart TD
 
 - Зависимости только вниз. Слой может пропускать уровни вниз (`modes -> core`), но никогда не
   смотрит вверх.
-- `core` и `sources` не импортируют PySide6 (D-002). Это проверяет `tests/test_layers.py`.
-- `cli.py` — точка сборки: знает все слои, но новые источники и режимы в него не вписываются —
-  он берёт их из реестров (D-006).
+- `core`, `decoders` и `sources` не импортируют PySide6 (D-002, D-014). Это проверяет
+  `tests/test_layers.py` по рангам `core < decoders < sources < app < modes < ui`.
+- Две оси расширения (D-014): **источник** отвечает, откуда байты (папка, позже поток),
+  **декодер** — что это за байты (готовый JPEG, позже сырой поток камеры). Источник выбирает
+  декодер через `decoders.registry` и сам форматов не разбирает.
+- `cli.py` — точка сборки: знает все слои, но новые источники, декодеры и режимы в него не
+  вписываются — он берёт их из реестров (D-006).
 
 ## Модули
 
@@ -27,12 +33,15 @@ flowchart TD
 |---|---|
 | `core/models.py` | Объекты-значения: `DataKind`, `Position`, `SensorData`, `TransferInfo`, `PhotoMeta`, `Photo` |
 | `core/events.py` | События источника: `ItemAdded`, `ItemUpdated`, `ItemRemoved`, `SourceError`; типы `Event`, `Emit` |
-| `core/contract.py` | Разбор JSON по `DATA_CONTRACT.md` и оценка полноты; без исключений |
+| `core/contract.py` | Разбор JSON-метаданных по `DATA_CONTRACT.md`; без исключений |
+| `decoders/base.py` | Протокол `Decoder`, результат `DecodedImage` (JPEG, полнота, карта докачки, пропуски) |
+| `decoders/registry.py` | Реестр декодеров: сначала сигнатура, затем расширение |
+| `decoders/jpeg.py` | Готовый JPEG: полнота по `transfer` или маркерам FFD8…FFD9 |
 | `core/store.py` | `SessionStore` — единственное состояние сессии, подписка на изменения |
 | `core/analysis.py` | Сводка по снимкам и экспорт в CSV |
 | `sources/base.py` | Протокол `Source` и `SourceOpenError` |
 | `sources/registry.py` | Реестр источников: имя → фабрика |
-| `sources/folder.py` | `FolderSource` — обход папки сессии, событие на каждый снимок |
+| `sources/folder.py` | `FolderSource` — обход папки, выбор декодера по реестру, событие на каждый снимок |
 | `app/bridge.py` | `StoreBridge` — события из любого потока → `store.apply` в GUI-потоке → Qt-сигналы |
 | `app/runner.py` | `SourceRunner` — запуск источника в `QThread`, остановка, смена сессии |
 | `app/images.py` | `ImageLoader` — декодирование в `QThreadPool`, LRU-кэш миниатюр и кадров |
@@ -70,7 +79,8 @@ sequenceDiagram
     R->>B: clear() → store.clear(), новое поколение, сигнал cleared
     R->>T: start(emit, привязанный к поколению)
     T->>S: start(emit)
-    loop каждый снимок
+    loop каждый файл
+        S->>S: голова 16 байт → decoders.find → decode(raw, meta) → Photo
         S->>B: emit(ItemAdded(photo)) [рабочий поток]
         B-->>B: queued-сигнал в GUI-поток
         B->>St: apply(event)
@@ -86,7 +96,8 @@ GUI-поток делает мост; store меняется только там
 прежнего источника, отбрасываются по номеру поколения (D-011).
 
 Картинки идут отдельной дорогой: модель списка и режим просят у `ImageLoader` миниатюру или
-кадр, тот декодирует в `QThreadPool` и шлёт `ready(id, size, QImage)`; при `item_updated`
+кадр, тот берёт `Photo.jpeg` (если декодер собрал JPEG из другого формата) или файл
+`Photo.path` (D-015) и декодирует в `QThreadPool` и шлёт `ready(id, size, QImage)`; при `item_updated`
 кэш этого снимка сбрасывается.
 
 ## Как подключится живой источник
@@ -109,7 +120,7 @@ GUI-поток делает мост; store меняется только там
 | Мост store→Qt | `StoreBridge` | превращает вызовы из любого потока в сигналы GUI-потока |
 | Производитель-потребитель на QThread | `SourceRunner` | источник производит события в рабочем потоке, GUI потребляет |
 | Qt Model/View | `PhotoListModel` + `QSortFilterProxyModel` | список поверх store, фильтр без копии данных |
-| Стратегия | декодеры будущих источников (папка, дамп VC0706) за одним `Source` | замена способа получения JPEG |
+| Стратегия + реестр | `Decoder` и `decoders/registry.py` | формат входа меняется без правки источника |
 | Объект-значение | frozen dataclasses в `core/models.py` | безопасная передача между потоками, обновление = новый объект |
 | Фасад | `SourceRunner.open/stop` | окно не управляет потоками напрямую |
 | LRU-кэш | `ImageLoader` | миниатюры и кадры не декодируются повторно, память ограничена |

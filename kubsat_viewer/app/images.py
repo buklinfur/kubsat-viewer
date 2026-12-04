@@ -3,6 +3,8 @@
 Invariants:
 - Decoding happens only in the loader's ``QThreadPool``; signals are emitted only in the
   GUI thread. ``QImage`` (not ``QPixmap``) is used because it is safe outside the GUI thread.
+- The loader does not know input formats: it decodes ``Photo.jpeg`` when present, else
+  the file at ``Photo.path``.
 - Truncated JPEGs are decoded as far as the data goes (Pillow ``LOAD_TRUNCATED_IMAGES``);
   the missing part is grey.
 - Caches are LRU and bounded separately for thumbnails and full frames. A result that
@@ -12,6 +14,7 @@ Invariants:
 
 from __future__ import annotations
 
+import io
 import logging
 from collections import OrderedDict
 from pathlib import Path
@@ -34,12 +37,17 @@ THUMB_SIZE = 96
 _Key = tuple[str, int]
 
 
-def decode(path: Path, size: int = FULL) -> QImage:
-    """Decode ``path`` to an RGB ``QImage``; ``size`` > 0 bounds the longer side.
+def image_source(photo: Photo) -> Path | bytes:
+    """The JPEG of ``photo``: bytes assembled by its decoder if any, else its file."""
+    return photo.jpeg if photo.jpeg is not None else photo.path
+
+
+def decode(source: Path | bytes, size: int = FULL) -> QImage:
+    """Decode a JPEG file or JPEG bytes to an RGB ``QImage``; ``size`` > 0 bounds the longer side.
 
     Raises ``OSError`` or ``ValueError`` (Pillow's errors) if nothing can be decoded.
     """
-    with Image.open(path) as img:
+    with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as img:
         if size > 0:
             img.draft("RGB", (size, size))  # JPEG DCT scaling: much faster thumbnails
         rgb = img.convert("RGB")
@@ -79,13 +87,13 @@ class _LRU:
 
 
 class _DecodeTask(QRunnable):
-    def __init__(self, loader: ImageLoader, key: _Key, epoch: int, path: Path) -> None:
+    def __init__(self, loader: ImageLoader, key: _Key, epoch: int, source: Path | bytes) -> None:
         super().__init__()
-        self._loader, self._key, self._epoch, self._path = loader, key, epoch, path
+        self._loader, self._key, self._epoch, self._source = loader, key, epoch, source
 
     def run(self) -> None:
         try:
-            image: QImage | None = decode(self._path, self._key[1])
+            image: QImage | None = decode(self._source, self._key[1])
             error = ""
         except Exception as exc:  # Pillow raises many types for broken data
             image, error = None, f"cannot decode image: {exc}"
@@ -137,7 +145,7 @@ class ImageLoader(QObject):
         if image is not None or key in self._pending or key in self._failed:
             return image
         self._pending.add(key)
-        self._pool.start(_DecodeTask(self, key, self._epochs.get(photo.id, 0), photo.path))
+        self._pool.start(_DecodeTask(self, key, self._epochs.get(photo.id, 0), image_source(photo)))
         return None
 
     def invalidate(self, item_id: str) -> None:

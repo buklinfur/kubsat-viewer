@@ -1,11 +1,15 @@
-"""FolderSource: a session folder of JPEG files with optional JSON metadata.
+"""FolderSource: a session folder of files that some registered decoder understands.
 
-Layout and rules: docs/DATA_CONTRACT.md. Invariants:
-- Emits one ``ItemAdded`` per photo, root folder first, then ``photos/``, each in name
-  order, so repeated scans produce the same sequence.
-- File-system problems become ``SourceError`` events; a photo whose JPEG cannot be read
-  is skipped with a ``SourceError``, while unreadable metadata only adds a warning.
-- Reads only the last bytes of each JPEG; decoding images is not the source's job.
+Layout and rules: docs/DATA_CONTRACT.md. The source answers "where are the bytes"; the
+format is decided by ``decoders.registry`` from the first bytes and the extension.
+Invariants:
+- Emits one ``ItemAdded`` per decodable file, root folder first, then ``photos/``, each in
+  name order, so repeated scans produce the same sequence.
+- ``<stem>.json`` next to any decodable file is its metadata; ``*.json`` files themselves
+  are never offered to decoders. Files no decoder knows are skipped with a debug log line.
+- File-system problems become ``SourceError`` events; a file that cannot be read is
+  skipped with a ``SourceError``, while unreadable metadata only adds a warning. A decoder
+  that raises despite its contract is reported the same way and never stops the scan.
 """
 
 from __future__ import annotations
@@ -16,47 +20,49 @@ import os
 import threading
 from pathlib import Path
 
-from kubsat_viewer.core.contract import JPEG_EOI, assess_completeness, parse_meta
+from kubsat_viewer.core.contract import parse_meta
 from kubsat_viewer.core.events import Emit, ItemAdded, SourceError
 from kubsat_viewer.core.models import Photo
+from kubsat_viewer.decoders import registry as decoders
+from kubsat_viewer.decoders.base import HEAD_SIZE, Decoder
 from kubsat_viewer.sources.base import SourceOpenError
 
 log = logging.getLogger(__name__)
 
-PHOTO_SUFFIXES = frozenset({".jpg", ".jpeg"})
 PHOTOS_SUBDIR = "photos"
+META_SUFFIX = ".json"
 
 
-def _file_ends_with_eoi(path: Path) -> bool:
+def read_head(path: Path) -> bytes:
     with path.open("rb") as fh:
-        size = fh.seek(0, os.SEEK_END)
-        if size < len(JPEG_EOI):
-            return False
-        fh.seek(-len(JPEG_EOI), os.SEEK_END)
-        return fh.read(len(JPEG_EOI)) == JPEG_EOI
+        return fh.read(HEAD_SIZE)
 
 
-def load_photo(root: Path, jpeg: Path, meta_file: Path | None) -> Photo:
-    """Build a ``Photo`` from files on disk. Raises ``OSError`` only if the JPEG is unreadable."""
-    has_eoi = _file_ends_with_eoi(jpeg)
+def load_photo(root: Path, path: Path, meta_file: Path | None, decoder: Decoder) -> Photo:
+    """Build a ``Photo`` from files on disk. Raises ``OSError`` only if ``path`` is unreadable."""
+    raw = path.read_bytes()
     meta_warnings: tuple[str, ...] = ()
-    raw: bytes | None = None
+    meta_raw: bytes | None = None
     if meta_file is not None:
         try:
-            raw = meta_file.read_bytes()
+            meta_raw = meta_file.read_bytes()
         except OSError as exc:
             meta_warnings = (f"metadata ignored: cannot read {meta_file.name}: {exc.strerror}",)
-    meta = parse_meta(raw)
+    meta = parse_meta(meta_raw)
     if meta_warnings:
         meta = dataclasses.replace(meta, warnings=meta.warnings + meta_warnings)
-    completeness, is_complete, file_warnings = assess_completeness(meta.transfer, has_eoi)
+    decoded = decoder.decode(raw, meta)
     return Photo(
-        id=jpeg.relative_to(root).as_posix(),
-        path=jpeg,
+        id=path.relative_to(root).as_posix(),
+        path=path,
         meta=meta,
-        completeness=completeness,
-        is_complete=is_complete,
-        warnings=meta.warnings + file_warnings,
+        completeness=decoded.completeness,
+        is_complete=decoded.is_complete,
+        warnings=meta.warnings + decoded.warnings,
+        chunk_map=decoded.chunk_map,
+        gaps=decoded.gaps,
+        # Keep bytes in memory only when they are not simply the file (D-015).
+        jpeg=None if decoded.jpeg == raw else decoded.jpeg,
     )
 
 
@@ -79,12 +85,8 @@ class FolderSource:
             if self._stopped.is_set():
                 break
             count += self._scan_directory(directory, emit)
-        log.info(
-            "Scan of %s finished: %d photos%s",
-            self.root,
-            count,
-            " (stopped)" if self._stopped.is_set() else "",
-        )
+        stopped = " (stopped)" if self._stopped.is_set() else ""
+        log.info("Scan of %s finished: %d photos%s", self.root, count, stopped)
 
     def _directories(self, emit: Emit) -> list[Path]:
         try:
@@ -105,21 +107,30 @@ class FolderSource:
             emit(SourceError(f"cannot list folder: {exc.strerror}", str(directory)))
             return 0
         json_files = {
-            e.name.lower(): Path(e.path) for e in entries if e.name.lower().endswith(".json")
+            e.name.lower(): Path(e.path) for e in entries if e.name.lower().endswith(META_SUFFIX)
         }
         count = 0
         for entry in entries:
             if self._stopped.is_set():
                 break
             path = Path(entry.path)
-            if path.suffix.lower() not in PHOTO_SUFFIXES:
+            if path.suffix.lower() == META_SUFFIX:
                 continue
             try:
                 if not entry.is_file():
                     continue
-                photo = load_photo(self.root, path, json_files.get(f"{path.stem}.json".lower()))
+                decoder = decoders.find(path, read_head(path))
+                if decoder is None:
+                    log.debug("No decoder for %s, skipped", path)
+                    continue
+                meta_file = json_files.get(f"{path.stem}{META_SUFFIX}".lower())
+                photo = load_photo(self.root, path, meta_file, decoder)
             except OSError as exc:
-                emit(SourceError(f"cannot read photo: {exc.strerror or exc}", str(path)))
+                emit(SourceError(f"cannot read file: {exc.strerror or exc}", str(path)))
+                continue
+            except Exception as exc:
+                log.exception("Decoder failed on %s", path)
+                emit(SourceError(f"decoder failed: {exc}", str(path)))
                 continue
             emit(ItemAdded(photo))
             count += 1

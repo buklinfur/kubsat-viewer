@@ -51,14 +51,15 @@ uv run pytest
 | Путь | Назначение |
 |---|---|
 | `kubsat_viewer/core/` | модели, события, `SessionStore`, разбор контракта, сводка; без Qt |
-| `kubsat_viewer/sources/` | протокол источника, реестр, источник `folder`; без Qt |
+| `kubsat_viewer/decoders/` | «что за байты»: протокол декодера, реестр, готовый JPEG; без Qt |
+| `kubsat_viewer/sources/` | «откуда байты»: протокол источника, реестр, источник `folder`; без Qt |
 | `kubsat_viewer/app/` | мост store→Qt, запуск источника в потоке, загрузка картинок, настройки |
 | `kubsat_viewer/modes/` | режимы-плагины (`photo/`) и их реестр |
 | `kubsat_viewer/ui/` | главное окно |
 | `kubsat_viewer/cli.py` | точка входа `kubsat-viewer` |
 | `kubsat_viewer/exit_codes.py` | коды выхода |
 | `kubsat_viewer/logging_setup.py` | настройка логирования |
-| `tests/` | тесты pytest (`core/`, `sources/` — без Qt; `gui/` — дымовые pytest-qt) |
+| `tests/` | тесты pytest (`core/`, `decoders/`, `sources/` — без Qt; `gui/` — дымовые pytest-qt) |
 | `tools/make_sample_session.py` | генератор тестовой сессии |
 | `docs/` | архитектура, контракт данных, решения, план |
 | `samples/` | сгенерированные данные (не в git) |

@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from kubsat_viewer.core.events import Event, ItemAdded, SourceError
-from kubsat_viewer.core.models import Photo
+from kubsat_viewer.core.models import Photo, PhotoMeta
+from kubsat_viewer.decoders import registry as decoder_registry
+from kubsat_viewer.decoders.base import DecodedImage
 from kubsat_viewer.sources import folder as folder_module
 from kubsat_viewer.sources.base import SourceOpenError
 from kubsat_viewer.sources.folder import FolderSource
@@ -44,8 +46,10 @@ def test_empty_folder(tmp_path: Path) -> None:
 def test_finds_jpegs_in_root_and_photos_any_case(tmp_path: Path) -> None:
     (tmp_path / "photos").mkdir()
     (tmp_path / "other").mkdir()
-    for rel in ["b.jpg", "a.JPG", "c.jpeg", "photos/d.JPEG", "other/x.jpg", "notes.txt", "e.png"]:
+    for rel in ["b.jpg", "a.JPG", "c.jpeg", "photos/d.JPEG", "other/x.jpg"]:
         (tmp_path / rel).write_bytes(JPEG)
+    (tmp_path / "notes.txt").write_text("v12 not a photo", encoding="utf-8")
+    (tmp_path / "e.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
     photos, errors = scan(tmp_path)
     assert errors == []
     assert [p.id for p in photos] == ["a.JPG", "b.jpg", "c.jpeg", "photos/d.JPEG"]
@@ -109,14 +113,14 @@ def test_unreadable_jpeg_becomes_source_error(
 ) -> None:
     (tmp_path / "a.jpg").write_bytes(JPEG)
     (tmp_path / "b.jpg").write_bytes(JPEG)
-    real = folder_module._file_ends_with_eoi
+    real = folder_module.read_head
 
-    def flaky(path: Path) -> bool:
+    def flaky(path: Path) -> bytes:
         if path.name == "a.jpg":
             raise PermissionError(13, "Permission denied")
         return real(path)
 
-    monkeypatch.setattr(folder_module, "_file_ends_with_eoi", flaky)
+    monkeypatch.setattr(folder_module, "read_head", flaky)
     photos, errors = scan(tmp_path)
     assert [p.id for p in photos] == ["b.jpg"]
     assert len(errors) == 1 and errors[0].path == str(tmp_path / "a.jpg")
@@ -201,3 +205,55 @@ def test_stop_from_another_thread(tmp_path: Path) -> None:
     worker.join(5)
     assert not worker.is_alive()
     assert len(events) == 1
+
+
+def test_signature_wins_over_extension(tmp_path: Path) -> None:
+    (tmp_path / "frame.bin").write_bytes(JPEG)
+    (tmp_path / "frame.json").write_text(json.dumps({"target": "moon"}), encoding="utf-8")
+    (photo,), errors = scan(tmp_path)
+    assert errors == []
+    assert photo.id == "frame.bin" and photo.meta.target == "moon"
+    assert photo.jpeg is None  # plain JPEG: bytes stay on disk
+
+
+def test_unknown_files_are_skipped_silently(tmp_path: Path) -> None:
+    (tmp_path / "log.txt").write_text("hello", encoding="utf-8")
+    (tmp_path / "meta.json").write_text("{}", encoding="utf-8")
+    assert scan(tmp_path) == ([], [])
+
+
+def test_photo_gets_decoder_results(tmp_path: Path) -> None:
+    (tmp_path / "a.jpg").write_bytes(JPEG)
+    (photo,), _ = scan(tmp_path)
+    assert photo.chunk_map == ((0, len(JPEG)),)
+    assert photo.gaps == ()
+
+
+class _ConvertingDecoder:
+    """Pretends to assemble a JPEG from a foreign format."""
+
+    name = "fake"
+    extensions = (".fake",)
+
+    def matches(self, path: Path, head: bytes) -> bool:
+        return False
+
+    def decode(self, raw: bytes, meta: PhotoMeta) -> DecodedImage:
+        if raw == b"boom":
+            raise RuntimeError("decoder bug")
+        return DecodedImage(jpeg=JPEG, completeness=None, is_complete=False, warnings=("w",))
+
+
+def test_assembled_bytes_are_kept_and_decoder_bugs_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        decoder_registry, "_decoders", [*decoder_registry._decoders, _ConvertingDecoder()]
+    )
+    (tmp_path / "a.fake").write_bytes(b"raw camera bytes")
+    (tmp_path / "b.fake").write_bytes(b"boom")
+    photos, errors = scan(tmp_path)
+    assert [p.id for p in photos] == ["a.fake"]
+    assert photos[0].jpeg == JPEG and photos[0].warnings == ("w",)
+    assert photos[0].completeness is None
+    assert len(errors) == 1 and "decoder bug" in errors[0].message

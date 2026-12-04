@@ -83,7 +83,11 @@ class Photo:
     ``id`` is the path relative to the session root with forward slashes and is unique
     within a session. ``completeness`` is the received fraction in 0..1, or ``None`` when
     it cannot be known (no transfer info and the file is truncated). ``warnings`` contains
-    the metadata warnings plus file-level ones (e.g. a truncated JPEG).
+    the metadata warnings plus the decoder's ones (e.g. a truncated JPEG).
+
+    ``chunk_map`` holds received ``[start, end)`` byte ranges of the JPEG; ``gaps`` holds
+    offsets after which data of unknown length was lost. ``jpeg`` carries the assembled
+    JPEG only when it differs from the file on disk; ``None`` means "read ``path``".
     """
 
     id: str
@@ -93,3 +97,6 @@ class Photo:
     is_complete: bool
     warnings: tuple[str, ...] = ()
     kind: DataKind = DataKind.PHOTO
+    chunk_map: tuple[tuple[int, int], ...] = ()
+    gaps: tuple[int, ...] = ()
+    jpeg: bytes | None = field(default=None, repr=False)

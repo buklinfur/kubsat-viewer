@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from kubsat_viewer.core.contract import assess_completeness, parse_meta
+from kubsat_viewer.core.contract import parse_meta
 from kubsat_viewer.core.models import PhotoMeta, Position, SensorData, TransferInfo
 
 FULL = {
@@ -178,28 +178,3 @@ def test_received_more_than_expected_warns() -> None:
 def test_sensors_only_counts_as_telemetry() -> None:
     assert parse({"sensors": {"wheel_rpm": 5}}).has_telemetry
     assert not parse({"sensors": {}}).has_telemetry
-
-
-# --- completeness ------------------------------------------------------------------------
-
-
-def test_completeness_from_transfer() -> None:
-    assert assess_completeness(TransferInfo(100, 100), file_has_eoi=False) == (1.0, True, ())
-    fraction, complete, warnings = assess_completeness(TransferInfo(100, 25), file_has_eoi=True)
-    assert (fraction, complete) == (0.25, False)
-    assert warnings == ("partial transfer: 25 of 100 bytes received",)
-
-
-def test_completeness_clamped_to_one() -> None:
-    assert assess_completeness(TransferInfo(100, 150), file_has_eoi=False)[:2] == (1.0, True)
-
-
-@pytest.mark.parametrize(
-    "transfer",
-    [None, TransferInfo(), TransferInfo(100, None), TransferInfo(None, 5), TransferInfo(0, 0)],
-)
-def test_completeness_falls_back_to_file(transfer: TransferInfo | None) -> None:
-    assert assess_completeness(transfer, file_has_eoi=True) == (1.0, True, ())
-    fraction, complete, warnings = assess_completeness(transfer, file_has_eoi=False)
-    assert fraction is None and not complete
-    assert warnings == ("JPEG is truncated: no FFD9 end marker",)
