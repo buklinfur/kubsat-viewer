@@ -204,3 +204,19 @@ def test_writer_validates_arguments(jpeg: bytes) -> None:
         plan_exchanges(jpeg, loss=1.5)
     plan = plan_exchanges(jpeg, loss=1.0, max_attempts=3)
     assert len(plan) == 3 * -(-len(jpeg) // 64) and all(e.lost for e in plan)
+
+
+def test_interleaved_retries_close_holes_while_the_frame_arrives(jpeg: bytes) -> None:
+    plan = plan_exchanges(jpeg, loss=0.2, seed=2, retry_after=4, max_attempts=30)
+    first_pass_end = max(i for i, e in enumerate(plan) if not e.retry)
+    retries = [i for i, e in enumerate(plan) if e.retry]
+    assert retries and retries[0] < first_pass_end  # not only after the whole frame
+    lost_at = next(i for i, e in enumerate(plan) if e.lost)
+    again = next(i for i, e in enumerate(plan) if e.retry and e.offset == plan[lost_at].offset)
+    assert again == lost_at + 1 + 4
+    received = {e.offset for e in plan if not e.lost}
+    assert received == set(range(0, len(jpeg) + -len(jpeg) % 4, 64))
+    data = MAGIC + b"".join(offsets_record(e.offset, e.data) for e in plan if not e.lost)
+    assert decode(data, expected_length=len(jpeg)).jpeg == jpeg
+    with pytest.raises(ValueError):
+        plan_exchanges(jpeg, retry_after=-1)

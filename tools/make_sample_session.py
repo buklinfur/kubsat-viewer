@@ -98,6 +98,27 @@ def transfer_timing(
     return timing
 
 
+def telemetry(index: int, count: int) -> dict[str, object]:
+    """Plausible target, GLONASS position and sensors of photo ``index`` out of ``count``.
+
+    Positions follow an orbit-like arc over Siberia; also used by tools/simulate_downlink.py.
+    """
+    t = index / max(count - 1, 1)
+    return {
+        "target": TARGETS[index % len(TARGETS)],
+        "position": {
+            "lat": round(48.0 + 12.0 * math.sin(math.pi * t), 4),
+            "lon": round(70.0 + 30.0 * t, 4),
+            "alt_m": 520000,
+        },
+        "sensors": {
+            "sun_vector": [round(math.cos(t), 3), round(math.sin(t), 3), 0.4],
+            "wheel_rpm": 1200 + 25 * index,
+            "orientation_no": index % 4 + 1,
+        },
+    }
+
+
 def make_session(root: Path, count: int = MIN_COUNT) -> list[Path]:
     """Create the session under ``root`` and return the JPEG paths in index order."""
     rng = random.Random(20261204)
@@ -113,22 +134,10 @@ def make_session(root: Path, count: int = MIN_COUNT) -> list[Path]:
         jpeg_path = directory / f"img_{i:04d}{ext}"
         data = render_jpeg(i, target, taken_at, rng)
 
-        # Positions along an orbit-like arc over Siberia.
-        t = i / max(count - 1, 1)
         meta: dict[str, object] = {
             "contract": 1,
             "taken_at": taken_at.isoformat(),
-            "target": target,
-            "position": {
-                "lat": round(48.0 + 12.0 * math.sin(math.pi * t), 4),
-                "lon": round(70.0 + 30.0 * t, 4),
-                "alt_m": 520000,
-            },
-            "sensors": {
-                "sun_vector": [round(math.cos(t), 3), round(math.sin(t), 3), 0.4],
-                "wheel_rpm": 1200 + 25 * i,
-                "orientation_no": i % 4 + 1,
-            },
+            **telemetry(i, count),
             "transfer": {"bytes_expected": len(data), "bytes_received": len(data)},
         }
         if i == TRUNCATED:

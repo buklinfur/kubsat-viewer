@@ -127,22 +127,27 @@ def plan_exchanges(
     seed: int = 0,
     retry: bool = True,
     max_attempts: int = 5,
+    retry_after: int | None = None,
 ) -> list[Exchange]:
     """All requests for one frame in the order the host sends them.
 
-    First every chunk once in frame order, each lost with probability ``loss``; then, with
-    ``retry``, rounds of re-requests for the lost ones until all arrive or a chunk was tried
-    ``max_attempts`` times.
+    Every chunk is requested once in frame order, each lost with probability ``loss``. With
+    ``retry``, lost chunks are requested again until they arrive or were tried
+    ``max_attempts`` times: with ``retry_after=None`` in rounds after the first pass (the
+    whole frame first, then the holes); with ``retry_after=N`` a lost chunk is re-requested
+    after ``N`` further requests, so holes close while the frame is still arriving.
     """
     _check_chunk(chunk)
     if not 0.0 <= loss <= 1.0:
         raise ValueError(f"loss must be within 0..1, got {loss}")
+    if retry_after is not None and retry_after < 0:
+        raise ValueError(f"retry_after must not be negative, got {retry_after}")
     rng = random.Random(seed)
     padded = _padded(jpeg)
-    plan = [
-        Exchange(offset, padded[offset : offset + chunk], rng.random() < loss, False)
-        for offset in range(0, len(padded), chunk)
-    ]
+    chunks = [(offset, padded[offset : offset + chunk]) for offset in range(0, len(padded), chunk)]
+    if retry and retry_after is not None:
+        return _interleaved(chunks, loss, rng, retry_after, max_attempts)
+    plan = [Exchange(offset, data, rng.random() < loss, False) for offset, data in chunks]
     pending = [e for e in plan if e.lost] if retry else []
     for _ in range(max_attempts - 1):
         if not pending:
@@ -150,6 +155,33 @@ def plan_exchanges(
         again = [Exchange(e.offset, e.data, rng.random() < loss, True) for e in pending]
         plan += again
         pending = [e for e in again if e.lost]
+    return plan
+
+
+def _interleaved(
+    chunks: list[tuple[int, bytes]],
+    loss: float,
+    rng: random.Random,
+    after: int,
+    max_attempts: int,
+) -> list[Exchange]:
+    plan: list[Exchange] = []
+    queue: list[tuple[int, int, int, bytes]] = []  # due request number, attempts, offset, data
+
+    def send(offset: int, data: bytes, attempts: int, retry: bool) -> None:
+        lost = rng.random() < loss
+        plan.append(Exchange(offset, data, lost, retry))
+        if lost and attempts < max_attempts:
+            queue.append((len(plan) + after, attempts + 1, offset, data))  # due grows: sorted
+
+    for offset, data in chunks:
+        send(offset, data, 1, False)
+        while queue and queue[0][0] <= len(plan):
+            _, attempts, again, again_data = queue.pop(0)
+            send(again, again_data, attempts, True)
+    while queue:
+        _, attempts, again, again_data = queue.pop(0)
+        send(again, again_data, attempts, True)
     return plan
 
 

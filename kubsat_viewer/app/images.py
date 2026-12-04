@@ -126,6 +126,7 @@ class ImageLoader(QObject):
         self._failed: dict[_Key, str] = {}
         self._stale: dict[_Key, QImage] = {}
         self._pending: set[_Key] = set()
+        self._partial: set[_Key] = set()  # requested for a frame not received in full
         self._epochs: dict[str, int] = {}
         self._decoded.connect(self._on_decoded)
         if bridge is not None:
@@ -153,6 +154,10 @@ class ImageLoader(QObject):
             return image
         if key not in self._pending:
             self._pending.add(key)
+            if photo.is_complete:
+                self._partial.discard(key)
+            else:
+                self._partial.add(key)
             epoch = self._epochs.get(photo.id, 0)
             self._pool.start(_DecodeTask(self, key, epoch, image_source(photo)))
         return self._stale.get(key)
@@ -202,8 +207,12 @@ class ImageLoader(QObject):
             return  # invalidated while decoding
         self._pending.discard(key)
         self._stale.pop(key, None)
+        partial = key in self._partial
+        self._partial.discard(key)
         if image is None:
-            log.warning("%s: %s", item_id, error)
+            # The first bytes of a frame still arriving often decode to nothing: expected.
+            level = logging.DEBUG if partial else logging.WARNING
+            log.log(level, "%s: %s", item_id, error)
             self._failed[key] = error
             self.failed.emit(item_id, size, error)
             return
