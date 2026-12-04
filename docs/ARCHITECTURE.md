@@ -37,9 +37,13 @@ flowchart TD
 | `app/runner.py` | `SourceRunner` — запуск источника в `QThread`, остановка, смена сессии |
 | `app/images.py` | `ImageLoader` — декодирование в `QThreadPool`, LRU-кэш миниатюр и кадров |
 | `app/settings.py` | Последняя папка и геометрия окна (`QSettings`) |
+| `app/export.py` | Диалог экспорта сводки в CSV (общий для меню и режима фото) |
 | `modes/base.py` | Протокол `ViewMode` и `ModeContext` (что режим получает при создании) |
 | `modes/registry.py` | Реестр режимов |
-| `modes/photo/` | Режим «Фото»: модель списка, просмотр, панель метаданных, сводка |
+| `modes/photo/mode.py` | `PhotoMode` — собирает режим «Фото», следит за выбранным снимком |
+| `modes/photo/model.py` | `PhotoListModel` поверх store и `TargetFilterProxy` (фильтр по цели) |
+| `modes/photo/viewer.py` | `ImageView` — просмотр с зумом колесом, «вписать», 1:1 |
+| `modes/photo/panels.py` | Панель метаданных и панель сводки |
 | `ui/main_window.py` | Главное окно: меню, вкладки режимов, строка статуса |
 | `cli.py` | Разбор аргументов, логирование, запуск GUI |
 | `exit_codes.py` | Коды выхода |
@@ -60,10 +64,11 @@ sequenceDiagram
 
     U->>W: Файл → Открыть папку
     W->>R: open("folder", path)
-    R->>R: остановить прежний источник
-    R->>B: clear() → store.clear()
     R->>S: registry.create("folder", path)
-    R->>T: start
+    Note over R,S: ошибка открытия — прежняя сессия остаётся
+    R->>R: остановить прежний источник
+    R->>B: clear() → store.clear(), новое поколение, сигнал cleared
+    R->>T: start(emit, привязанный к поколению)
     T->>S: start(emit)
     loop каждый снимок
         S->>B: emit(ItemAdded(photo)) [рабочий поток]
@@ -77,7 +82,12 @@ sequenceDiagram
 ```
 
 Ключевое: источник ничего не знает о Qt и потоках, он только вызывает `emit`. Переход в
-GUI-поток делает мост; store меняется только там (D-004).
+GUI-поток делает мост; store меняется только там (D-004). События, оставшиеся в очереди от
+прежнего источника, отбрасываются по номеру поколения (D-011).
+
+Картинки идут отдельной дорогой: модель списка и режим просят у `ImageLoader` миниатюру или
+кадр, тот декодирует в `QThreadPool` и шлёт `ready(id, size, QImage)`; при `item_updated`
+кэш этого снимка сбрасывается.
 
 ## Как подключится живой источник
 

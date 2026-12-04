@@ -64,6 +64,13 @@ uv run pytest
 | `samples/` | сгенерированные данные (не в git) |
 | `.github/workflows/ci.yml` | CI: три ОС × Python 3.11, 3.12 |
 
+## Известные проблемы на Windows
+
+- Если Smart App Control (политика управления приложениями) блокирует `black.exe`,
+  `pytest.exe` и т.п. в `.venv`, запускайте их как модули: `uv run python -m pytest`.
+- black не работает на Python 3.12.5 (ошибка самого Python); используйте 3.11, 3.12.4 или
+  3.12.6+.
+
 ## Документация
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — слои, модули, поток данных, шаблоны.

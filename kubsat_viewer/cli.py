@@ -1,18 +1,22 @@
-"""Command-line entry point.
+"""Command-line entry point: parses arguments, sets up logging and runs the GUI.
 
-Invariants: returns codes only from ``exit_codes``; argument errors never raise out of
-``main``. No GUI yet: the command validates its arguments and logs what it would open.
+Invariants: returns codes only from ``exit_codes``; nothing escapes ``main`` as an
+exception. Qt is imported only after argument parsing, so ``--help`` and ``--version``
+work without a display.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from kubsat_viewer import __version__, exit_codes
 from kubsat_viewer.logging_setup import setup_logging
+from kubsat_viewer.sources import registry as sources
+from kubsat_viewer.sources.base import SourceOpenError
 
 log = logging.getLogger(__name__)
 
@@ -23,10 +27,35 @@ def build_parser() -> argparse.ArgumentParser:
         description="Viewer for CubeSat stand data: photos with telemetry.",
     )
     parser.add_argument("path", nargs="?", type=Path, help="session folder to open")
-    parser.add_argument("--source", default="folder", help="source type (default: folder)")
+    parser.add_argument(
+        "--source",
+        default="folder",
+        choices=sources.available(),
+        help="source type (default: folder)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="log to the console too")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
+
+
+def run_gui(path: Path | None, source: str) -> int:
+    from PySide6.QtWidgets import QApplication
+
+    from kubsat_viewer.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app.setApplicationName("kubsat-viewer")
+    app.setOrganizationName("kubsat-viewer")
+    window = MainWindow()
+    if path is not None:
+        try:
+            window.open_path(path, source)
+        except SourceOpenError as exc:
+            log.error("Cannot open %s: %s", path, exc)
+            return exit_codes.ERR_SOURCE
+    window.show()
+    code = app.exec()
+    return exit_codes.SUCCESS if code == 0 else exit_codes.ERR_RUNTIME
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -44,5 +73,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if path is not None and not path.is_dir():
         log.error("Not a folder: %s", path)
         return exit_codes.ERR_INVALID_INPUT
-    log.info("Source %r, path %s", args.source, path)
-    return exit_codes.SUCCESS
+    try:
+        return run_gui(path, args.source)
+    except ImportError as exc:
+        log.error("Qt is not available: %s", exc)
+        return exit_codes.ERR_RUNTIME
+    except Exception:
+        log.exception("Unexpected error")
+        return exit_codes.ERR_UNKNOWN

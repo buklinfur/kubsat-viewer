@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "buklinfur" }]
 requires-python = ">=3.11"
 dependencies = [
-    "PySide6>=6.6",
+    "PySide6>=6.10",
     "Pillow>=10.1",
     "platformdirs>=4.0",
 ]
@@ -44,4 +44,5 @@ warn_unreachable = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+qt_api = "pyside6"
 addopts = "-ra"
