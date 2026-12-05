@@ -74,7 +74,8 @@ def expected_size(photo: Photo) -> int | None:
 def caption(photo: Photo) -> str:
     received = sum(end - start for start, end in photo.chunk_map)
     total = expected_size(photo)
-    if photo.completeness is not None:
+    # A plain JPEG cut in its header has completeness 0 but no expected size (D-021).
+    if photo.completeness is not None and (total is not None or photo.completeness > 0):
         text = f"Принято {photo.completeness:.0%}"
         text += f" · {_bytes(received)} из {_bytes(total)} байт" if total else ""
     else:

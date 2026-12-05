@@ -8,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QFileDialog
 from pytestqt.qtbot import QtBot
 
@@ -18,9 +19,10 @@ from kubsat_viewer.core.models import DataKind, Photo, TransferInfo
 from kubsat_viewer.sources import folder as folder_module
 from kubsat_viewer.modes.photo import PhotoMode
 from kubsat_viewer.modes.photo.model import IdRole, status_text
+from kubsat_viewer.modes.photo.viewer import MAX_FIT_ZOOM, ImageView
 from kubsat_viewer.modes.photo.panels import format_duration, format_transfer_totals
 from kubsat_viewer.ui.main_window import MainWindow
-from tests.factories import T0
+from tests.factories import T0, write_stand_folder
 from tests.factories import photo as make_photo
 from tests.vc0706.conftest import make_jpeg
 from vc0706 import MAGIC
@@ -218,3 +220,42 @@ def test_status_text_of_a_frame_being_received() -> None:
     done = TransferInfo(bytes_expected=100, started_at=T0, finished_at=T0)
     assert status_text(make_photo("d.vc0706", complete=False, transfer=done)) == "частичный 50%"
     assert status_text(make_photo("ok.jpg", transfer=receiving)) == "полный"
+
+
+def test_stand_folder_shows_every_file(qtbot: QtBot, window: MainWindow, tmp_path: Path) -> None:
+    mode = load(qtbot, window, write_stand_folder(tmp_path))
+    window.show()
+    ids = [mode.model.index(r).data(IdRole) for r in range(mode.model.rowCount())]
+    assert ids == [
+        "photo_1.jpg",
+        "photo_2.jpg",
+        "photo_3.jpg",
+        "photo_4.bin",
+        "photo_5.bin",
+        "photo_6.bin",
+        "photo_10.jpg",
+    ]
+    status = {p.id: status_text(p) for p in window.store.items(DataKind.PHOTO)}
+    assert status["photo_3.jpg"] == "полный"
+    assert status["photo_5.bin"].startswith("частичный · 4,0 КБ")
+    assert status["photo_4.bin"].startswith("без данных · 256 Б")
+    assert status["photo_6.bin"].startswith("пустой")
+
+    assert mode.select("photo_5.bin")  # cut 320x240 frame: drawn as far as it goes
+    qtbot.waitUntil(lambda: window.images.cached("photo_5.bin", FULL) is not None)
+    image = window.images.cached("photo_5.bin", FULL)
+    assert image is not None and image.width() == 320
+
+    assert mode.select("photo_4.bin")  # header only: a message, not an error
+    qtbot.waitUntil(lambda: window.images.failure("photo_4.bin", FULL) is not None)
+    qtbot.waitUntil(lambda: "данных изображения" in mode.viewer._message.toPlainText())
+    assert mode.chunk_bar.label.text().startswith("Принято 256 байт")
+
+
+def test_small_frame_is_enlarged_at_most_four_times(qtbot: QtBot) -> None:
+    view = ImageView()
+    qtbot.addWidget(view)
+    view.resize(1600, 1200)
+    view.show()
+    view.set_image(QImage(160, 120, QImage.Format.Format_RGB888))
+    assert view.is_fit and view.zoom == MAX_FIT_ZOOM

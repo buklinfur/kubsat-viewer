@@ -193,10 +193,10 @@ class PhotoMode:
         if photo.is_complete:
             self.viewer.show_message(f"Не удалось показать снимок:\n{message}")
         else:
-            # A frame that has just started arriving has too few bytes for any picture.
-            shown = len(photo.jpeg) if photo.jpeg is not None else 0
+            # A cut or just started frame (header only, or nothing) has no picture yet.
             self.viewer.show_message(
-                f"Принято {shown} байт начала кадра,\nизображение появится позже"
+                f"Принято {photo.received_bytes} байт начала кадра,\n"
+                "данных изображения в нём пока нет"
             )
 
     def _on_item_added(self, item: object) -> None:

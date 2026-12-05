@@ -1,7 +1,8 @@
 """Image view with wheel zoom, fit-to-window and 1:1.
 
 Invariants: in fit mode the image is re-fitted on every resize and new image; any manual
-zoom leaves fit mode. Zoom is clamped to a sane range.
+zoom leaves fit mode. Zoom is clamped to a sane range. Fit mode enlarges a small frame
+(160x120 from the stand) at most ``MAX_FIT_ZOOM`` times: more only shows blur.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from PySide6.QtGui import QImage, QPainter, QPixmap, QResizeEvent, QWheelEvent
 from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QWidget
 
 MIN_ZOOM, MAX_ZOOM, STEP = 0.05, 32.0, 1.25
+MAX_FIT_ZOOM = 4.0
 
 
 class ImageView(QGraphicsView):
@@ -59,6 +61,9 @@ class ImageView(QGraphicsView):
         self._fit = True
         if self.has_image:
             self.fitInView(self._item, Qt.AspectRatioMode.KeepAspectRatio)
+            if self.zoom > MAX_FIT_ZOOM:
+                self.resetTransform()
+                self.scale(MAX_FIT_ZOOM, MAX_FIT_ZOOM)
 
     def actual_size(self) -> None:
         self._fit = False

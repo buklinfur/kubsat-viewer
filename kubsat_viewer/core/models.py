@@ -133,3 +133,7 @@ class Photo:
     chunk_map: tuple[tuple[int, int], ...] = ()
     gaps: tuple[int, ...] = ()
     jpeg: bytes | None = field(default=None, repr=False)
+
+    @property
+    def received_bytes(self) -> int:
+        return sum(end - start for start, end in self.chunk_map)

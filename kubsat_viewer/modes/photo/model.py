@@ -27,6 +27,10 @@ IdRole = Qt.ItemDataRole.UserRole + 2
 _Index = QModelIndex | QPersistentModelIndex
 
 
+def size_text(n: int) -> str:
+    return f"{n} Б" if n < 1024 else f"{n / 1024:.1f} КБ".replace(".", ",")
+
+
 def status_text(photo: Photo) -> str:
     receiving = photo.meta.transfer is not None and photo.meta.transfer.in_progress
     if photo.is_complete:
@@ -34,10 +38,14 @@ def status_text(photo: Photo) -> str:
     elif receiving:
         # The writer announced a start and no end yet (contract v2): still arriving.
         status = "приём…" + (f" {photo.completeness:.0%}" if photo.completeness is not None else "")
+    elif photo.completeness == 0.0 and not photo.received_bytes:
+        status = "пустой"
+    elif photo.completeness == 0.0:
+        status = f"без данных · {size_text(photo.received_bytes)}"
     elif photo.completeness is not None:
         status = f"частичный {photo.completeness:.0%}"
     else:
-        status = "частичный"
+        status = f"частичный · {size_text(photo.received_bytes)}"
     if photo.warnings:
         status += f" · ⚠ {len(photo.warnings)}"
     return status

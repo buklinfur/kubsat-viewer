@@ -6,12 +6,14 @@ Invariants:
 - Listeners receive the *normalized* event: adding an existing id is reported as
   ``ItemUpdated``, updating an unknown id as ``ItemAdded``, removing an unknown id is
   silently ignored. So listeners can trust the event to match the store.
-- ``items(kind)`` is ordered by ``taken_at`` (missing last), then by id.
+- ``items(kind)`` is ordered by ``taken_at`` (missing last), then by id with
+  numbers compared as numbers (photo_2 before photo_10).
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from datetime import datetime
 
@@ -20,12 +22,19 @@ from kubsat_viewer.core.models import DataKind
 
 log = logging.getLogger(__name__)
 
+_DIGITS = re.compile(r"(\d+)")
+
 Listener = Callable[[Event], None]
 
 
-def sort_key(item: Item) -> tuple[bool, float, str]:
+def natural_key(text: str) -> tuple[str | int, ...]:
+    """``photo_2`` before ``photo_10``. Parts alternate str, int, str…, so tuples compare."""
+    return tuple(int(part) if i % 2 else part for i, part in enumerate(_DIGITS.split(text)))
+
+
+def sort_key(item: Item) -> tuple[bool, float, tuple[str | int, ...]]:
     taken: datetime | None = item.meta.taken_at
-    return (taken is None, taken.timestamp() if taken is not None else 0.0, item.id)
+    return (taken is None, taken.timestamp() if taken is not None else 0.0, natural_key(item.id))
 
 
 class SessionStore:

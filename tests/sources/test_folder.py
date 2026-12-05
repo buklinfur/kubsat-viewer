@@ -11,6 +11,7 @@ from kubsat_viewer.core.events import Event, ItemAdded, SourceError
 from kubsat_viewer.core.models import Photo, PhotoMeta
 from kubsat_viewer.decoders import registry as decoder_registry
 from kubsat_viewer.decoders.base import DecodedImage
+from tests.factories import write_stand_folder
 from tests.vc0706.conftest import make_jpeg
 from vc0706.testing import make_stream
 from kubsat_viewer.sources import folder as folder_module
@@ -92,13 +93,25 @@ def test_broken_json_photo_still_shown(tmp_path: Path) -> None:
 
 
 def test_truncated_jpeg_without_transfer(tmp_path: Path) -> None:
-    (tmp_path / "a.jpg").write_bytes(JPEG[:20])
+    (tmp_path / "a.jpg").write_bytes(make_jpeg()[:2000])
     (tmp_path / "tiny.jpg").write_bytes(b"\xff")
-    (tmp_path / "zero.jpg").write_bytes(b"")
     photos, _ = scan(tmp_path)
+    assert len(photos) == 2
     for p in photos:
         assert not p.is_complete and p.completeness is None
         assert "JPEG is truncated: no FFD9 end marker" in p.warnings
+
+
+def test_stand_folder(tmp_path: Path) -> None:
+    photos, errors = scan(write_stand_folder(tmp_path))
+    assert not errors
+    found = {p.id: (p.is_complete, p.completeness, p.received_bytes) for p in photos}
+    assert found["photo_3.jpg"][:2] == found["photo_10.jpg"][:2] == (True, 1.0)
+    assert found["photo_1.jpg"][:2] == found["photo_5.bin"][:2] == (False, None)
+    assert found["photo_5.bin"][2] == 4096
+    assert found["photo_4.bin"] == (False, 0.0, 256)  # header only
+    assert found["photo_6.bin"] == (False, 0.0, 0)  # empty
+    assert len(found) == 7
 
 
 def test_transfer_overrides_file_check(tmp_path: Path) -> None:

@@ -153,3 +153,15 @@ def test_failing_listener_does_not_break_others() -> None:
     store.apply(ItemAdded(photo()))
     assert len(events) == 1
     assert store.count(DataKind.PHOTO) == 1
+
+
+def test_numbers_in_names_sort_as_numbers() -> None:
+    store = SessionStore()
+    for item_id in ["photo_10.jpg", "photo_2.bin", "photo_1.jpg", "photos/photo_3.jpg"]:
+        store.apply(ItemAdded(photo(item_id)))
+    assert [p.id for p in store.items(DataKind.PHOTO)] == [
+        "photo_1.jpg",
+        "photo_2.bin",
+        "photo_10.jpg",
+        "photos/photo_3.jpg",
+    ]

@@ -5,7 +5,16 @@ from pathlib import Path
 import pytest
 
 from kubsat_viewer.core.models import PhotoMeta, TransferInfo
-from kubsat_viewer.decoders.jpeg import NO_EOI, NO_SOI, JpegDecoder, assess_completeness
+from kubsat_viewer.decoders import registry
+from kubsat_viewer.decoders.jpeg import (
+    EMPTY,
+    HEADER_ONLY,
+    NO_EOI,
+    NO_SOI,
+    JpegDecoder,
+    assess_completeness,
+)
+from tests.vc0706.conftest import make_jpeg
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 32 + b"\xff\xd9"
 
@@ -57,7 +66,7 @@ def test_matches_signature_only() -> None:
     assert d.matches(Path("x.bin"), JPEG[:16])
     assert not d.matches(Path("x.jpg"), b"")
     assert not d.matches(Path("x.jpg"), b"v12 text")
-    assert d.extensions == (".jpg", ".jpeg")
+    assert d.extensions == (".jpg", ".jpeg", ".bin")
 
 
 def test_decode_full() -> None:
@@ -69,10 +78,11 @@ def test_decode_full() -> None:
 
 
 def test_decode_truncated() -> None:
-    result = JpegDecoder().decode(JPEG[:20], PhotoMeta())
+    cut = make_jpeg()[:2000]
+    result = JpegDecoder().decode(cut, PhotoMeta())
     assert (result.completeness, result.is_complete) == (None, False)
     assert result.warnings == (NO_EOI,)
-    assert result.chunk_map == ((0, 20),)
+    assert result.chunk_map == ((0, 2000),)
 
 
 def test_decode_uses_transfer_from_meta() -> None:
@@ -85,3 +95,16 @@ def test_decode_uses_transfer_from_meta() -> None:
 def test_decode_empty() -> None:
     result = JpegDecoder().decode(b"", PhotoMeta())
     assert not result.is_complete and result.chunk_map == ()
+    assert result.completeness == 0.0 and result.warnings == (EMPTY,)
+
+
+def test_header_only_has_no_image_data() -> None:
+    header = make_jpeg()[:256]  # the stand's photo_4.bin: cut before FFDA
+    result = JpegDecoder().decode(header, PhotoMeta())
+    assert result.completeness == 0.0 and not result.is_complete
+    assert result.warnings == (NO_EOI, HEADER_ONLY) and result.chunk_map == ((0, 256),)
+
+
+def test_bin_files_are_plain_jpeg() -> None:
+    assert registry.find(Path("photo_6.bin"), b"") is not None
+    assert registry.find(Path("photo_6.bin"), b"").name == "jpeg"  # type: ignore[union-attr]
