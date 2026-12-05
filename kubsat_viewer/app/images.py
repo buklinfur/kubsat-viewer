@@ -56,9 +56,23 @@ def decode(source: Path | bytes, size: int = FULL) -> QImage:
         rgb = img.convert("RGB")
     if size > 0:
         rgb.thumbnail((size, size))
+    return to_qimage(rgb)
+
+
+def to_qimage(img: Image.Image) -> QImage:
+    """A detached RGB ``QImage`` copy of a Pillow image."""
+    rgb = img.convert("RGB")
     data = rgb.tobytes("raw", "RGB")
     image = QImage(data, rgb.width, rgb.height, 3 * rgb.width, QImage.Format.Format_RGB888)
     return image.copy()  # detach from the Python buffer
+
+
+def from_qimage(image: QImage) -> Image.Image:
+    """An RGB Pillow copy of a ``QImage``."""
+    rgb = image.convertToFormat(QImage.Format.Format_RGB888)
+    data = bytes(rgb.constBits())
+    size = (rgb.width(), rgb.height())
+    return Image.frombuffer("RGB", size, data, "raw", "RGB", rgb.bytesPerLine(), 1).copy()
 
 
 class _LRU:

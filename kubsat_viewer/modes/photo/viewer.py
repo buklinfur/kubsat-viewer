@@ -2,7 +2,8 @@
 
 Invariants: in fit mode the image is re-fitted on every resize and new image; any manual
 zoom leaves fit mode. Zoom is clamped to a sane range. Fit mode enlarges a small frame
-(160x120 from the stand) at most ``MAX_FIT_ZOOM`` times: more only shows blur.
+(160x120 from the stand) at most ``MAX_FIT_ZOOM`` times: more only shows blur. Zoom smoothing
+is on unless switched off for an upscaled frame, whose own interpolation must be seen as is.
 """
 
 from __future__ import annotations
@@ -48,6 +49,13 @@ class ImageView(QGraphicsView):
         self._scene.setSceneRect(self._item.boundingRect())
         if self._fit:
             self.fit()
+
+    def set_smooth(self, smooth: bool) -> None:
+        mode = Qt.TransformationMode
+        self._item.setTransformationMode(
+            mode.SmoothTransformation if smooth else mode.FastTransformation
+        )
+        self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, smooth)
 
     def show_message(self, text: str) -> None:
         """Replace the image with a text such as "loading…" or an error."""

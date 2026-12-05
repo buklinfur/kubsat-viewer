@@ -5,7 +5,9 @@ the summary, the list of formats and the telemetry timeline are recomputed from 
 (debounced) after every change. Switching the format keeps the selected photo, showing
 its file in the new format when there is one. An update of the
 selected photo (a frame still being received) refreshes its panels and image in place: the
-old image stays until the new one is decoded, zoom and selection are kept.
+old image stays until the new one is decoded, zoom and selection are kept. The chosen
+upscaling applies to whatever image is shown and is recomputed only when the image, the
+factor or the method changes.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from kubsat_viewer.app.export import export_summary_dialog
-from kubsat_viewer.app.images import FULL, THUMB_SIZE
+from kubsat_viewer.app.images import FULL, THUMB_SIZE, from_qimage, to_qimage
 from kubsat_viewer.core.analysis import summarize
 from kubsat_viewer.core.models import DataKind, Photo, TelemetryLog
 from kubsat_viewer.core.telemetry import Timeline
@@ -34,6 +36,7 @@ from kubsat_viewer.modes.photo.chunkbar import ChunkMapBar
 from kubsat_viewer.core.store import suffix_of, variant_key
 from kubsat_viewer.modes.photo.model import FormatFilterProxy, IdRole, PhotoListModel
 from kubsat_viewer.modes.photo.panels import MetaPanel, SummaryPanel
+from kubsat_viewer.modes.photo.upscale import FACTORS, METHODS, upscale
 from kubsat_viewer.modes.photo.viewer import ImageView
 
 
@@ -45,6 +48,8 @@ class PhotoMode:
         self._current_id: str | None = None
         self.timeline = Timeline(())
         self._logs: list[TelemetryLog] = []  # what the timeline was built from
+        self._original: QImage | None = None  # the decoded image shown, before upscaling
+        self._upscaled: tuple[tuple[int, int, str], QImage] | None = None
         self.model = PhotoListModel(context.store, context.bridge, context.images)
         self.proxy = FormatFilterProxy()
         self.proxy.setSourceModel(self.model)
@@ -68,6 +73,17 @@ class PhotoMode:
         fit_button.clicked.connect(self.viewer.fit)
         one_button = QPushButton("1:1")
         one_button.clicked.connect(self.viewer.actual_size)
+        self.factor_combo = QComboBox()
+        self.factor_combo.addItem("нет", 1)
+        for factor in FACTORS:
+            self.factor_combo.addItem(f"×{factor}", factor)
+        self.factor_combo.setToolTip("Увеличить снимок алгоритмом; смотреть лучше в 1:1")
+        self.method_combo = QComboBox()
+        self.method_combo.addItems(list(METHODS))
+        self.method_combo.setCurrentText("Lanczos")
+        self.method_combo.setEnabled(False)
+        self.factor_combo.currentIndexChanged.connect(self._on_upscale_changed)
+        self.method_combo.currentIndexChanged.connect(self._on_upscale_changed)
         self.meta_panel = MetaPanel()
         self.chunk_bar = ChunkMapBar()
         self.summary_panel = SummaryPanel()
@@ -87,6 +103,9 @@ class PhotoMode:
         center_layout = QVBoxLayout(center)
         center_layout.setContentsMargins(0, 0, 0, 0)
         buttons = QHBoxLayout()
+        buttons.addWidget(QLabel("Увеличение:"))
+        buttons.addWidget(self.factor_combo)
+        buttons.addWidget(self.method_combo)
         buttons.addStretch(1)
         buttons.addWidget(fit_button)
         buttons.addWidget(one_button)
@@ -208,6 +227,7 @@ class PhotoMode:
         self._show_panels()
         self.chunk_bar.show_photo(photo)
         if photo is None:
+            self._original = None
             self.viewer.show_message(
                 "Выберите снимок"
                 if self._ctx.store.count(DataKind.PHOTO)
@@ -217,16 +237,36 @@ class PhotoMode:
         image = self._ctx.images.request(photo, FULL)
         failure = self._ctx.images.failure(photo.id, FULL)
         if image is not None:
-            self.viewer.set_image(image)
+            self._set_image(image)
         elif failure is not None:
             self._show_failure(photo, failure)
         elif not (keep_image and self.viewer.has_image):
+            self._original = None
             self.viewer.show_message("Загрузка…")
+
+    def _set_image(self, image: QImage) -> None:
+        self._original = image
+        factor = int(self.factor_combo.currentData())
+        method = self.method_combo.currentText()
+        self.viewer.set_smooth(factor == 1)
+        if factor == 1:
+            self.viewer.set_image(image)
+            return
+        key = (image.cacheKey(), factor, method)
+        if self._upscaled is None or self._upscaled[0] != key:
+            self._upscaled = key, to_qimage(upscale(from_qimage(image), factor, method))
+        self.viewer.set_image(self._upscaled[1])
+
+    def _on_upscale_changed(self) -> None:
+        self.method_combo.setEnabled(self.factor_combo.currentData() != 1)
+        if self._original is not None:
+            self._set_image(self._original)
 
     def _show_panels(self) -> None:
         self.meta_panel.show_photo(self.current_photo, self.timeline)
 
     def _show_failure(self, photo: Photo, message: str) -> None:
+        self._original = None
         if photo.is_complete:
             self.viewer.show_message(f"Не удалось показать снимок:\n{message}")
         else:
@@ -260,7 +300,7 @@ class PhotoMode:
 
     def _on_image_ready(self, item_id: str, size: int, image: QImage) -> None:
         if size == FULL and item_id == self._current_id:
-            self.viewer.set_image(image)
+            self._set_image(image)
 
     def _on_image_failed(self, item_id: str, size: int, message: str) -> None:
         photo = self.current_photo

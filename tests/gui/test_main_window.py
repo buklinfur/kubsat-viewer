@@ -97,6 +97,22 @@ def test_selecting_photo_shows_metadata_and_image(
     qtbot.waitUntil(lambda: window.images.cached("photos/img_0007.jpg", FULL) is not None)
 
 
+def test_upscale_enlarges_the_shown_frame(
+    qtbot: QtBot, window: MainWindow, sample_session: Path
+) -> None:
+    mode = load(qtbot, window, sample_session)
+    assert mode.select("photos/img_0009.jpg") and not mode.method_combo.isEnabled()
+    qtbot.waitUntil(lambda: mode.viewer.has_image, timeout=5000)
+    width = mode.viewer.sceneRect().width()
+    mode.factor_combo.setCurrentText("×3")
+    assert mode.method_combo.isEnabled()
+    assert mode.viewer.sceneRect().width() == 3 * width
+    mode.method_combo.setCurrentText("Ближайший сосед")
+    assert mode.viewer.sceneRect().width() == 3 * width
+    mode.factor_combo.setCurrentText("нет")
+    assert mode.viewer.sceneRect().width() == width
+
+
 def test_vc0706_frames_show_image_and_transfer_map(
     qtbot: QtBot, window: MainWindow, sample_session: Path
 ) -> None:

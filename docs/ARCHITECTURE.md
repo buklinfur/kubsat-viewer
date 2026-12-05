@@ -59,6 +59,7 @@ flowchart TD
 | `modes/photo/mode.py` | `PhotoMode` — собирает режим «Фото», следит за выбранным снимком |
 | `modes/photo/model.py` | `PhotoListModel` поверх store и `FormatFilterProxy` (один вариант снимка на строку, D-024) |
 | `modes/photo/viewer.py` | `ImageView` — просмотр с зумом колесом, «вписать», 1:1 |
+| `modes/photo/upscale.py` | Апскейлер кадра: интерполяции и фильтры Pillow, без Qt (D-026) |
 | `modes/photo/panels.py` | Панель снимка с ТМИ (длинные значения раскрываются) и панель сводки |
 | `modes/photo/chunkbar.py` | Полоса «карта докачки» под кадром: принято, не принято, пропуски |
 | `modes/telemetry/mode.py` | `TelemetryMode` — дерево полей ТМИ и графики pyqtgraph с метками снимков (D-025) |
