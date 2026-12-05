@@ -5,15 +5,15 @@ never the folder, and writes nothing. It runs in a worker of the mode's ``QThrea
 snapshot of the photos taken in the GUI thread; the result is shown only if no newer run
 was started meanwhile. Any change of the session after a run marks the result outdated
 (it stays visible until the next run). One photo per variant group (.jpg/.bin) is analysed.
-The table has one row per object (counted ones first); selecting a row lists its sightings
-with the nearest telemetry below, and a click on a sighting shows its photo with the boxes of
-every picture found in it. The CSV export writes one row per sighting.
+The table has one row per object (counted ones first) with a button per photo of it; a click
+shows that photo with the boxes of every picture found in it (red: this object). Telemetry is
+summarised (nearest record of each type and its offset); the full records are in the photo
+tab and in the CSV export, one row per sighting.
 """
 
 from __future__ import annotations
 
 import io
-import json
 import logging
 from pathlib import Path
 
@@ -30,8 +30,7 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
-    QTreeWidget,
-    QTreeWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -45,11 +44,17 @@ from kubsat_viewer.modes.base import ModeContext
 
 log = logging.getLogger(__name__)
 
-SightingRole = Qt.ItemDataRole.UserRole + 1
 ICON = 48
-PREVIEW = 480
-PHOTOS_WIDTH = 220
-TABLE_COLUMNS = ["№", "Объект", "Снимков", "Снимки", "Первый снимок", "Место в кадре", "ТМИ рядом"]
+PREVIEW = 400
+TABLE_COLUMNS = [
+    "№",
+    "Объект",
+    "Снимков",
+    "Снимки (щелчок — кадр с разметкой)",
+    "Первый снимок",
+    "ТМИ рядом",
+]
+SHOTS_COLUMN = 3
 
 
 def representatives(photos: list[Photo]) -> list[Photo]:
@@ -132,12 +137,8 @@ class ObjectsMode:
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.currentCellChanged.connect(lambda row, *_: self._show_object(row))
-        self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Снимок", "Время", "Место в кадре", "ТМИ"])
-        self.tree.setIconSize(QSize(ICON, ICON))
-        self.tree.setColumnWidth(0, 200)
-        self.tree.currentItemChanged.connect(lambda item, _prev: self._select(item))
+        self.table.verticalHeader().setDefaultSectionSize(ICON + 30)
+        self.shot_buttons: list[QToolButton] = []
         self.preview = QLabel("Выберите снимок объекта")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumWidth(320)
@@ -146,15 +147,11 @@ class ObjectsMode:
         top.addWidget(self.button)
         top.addWidget(self.status, 1)
         top.addWidget(self.export_button)
-        left = QSplitter(Qt.Orientation.Vertical)
-        left.addWidget(self.table)
-        left.addWidget(self.tree)
-        left.setSizes([400, 300])
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(left)
+        splitter.addWidget(self.table)
         splitter.addWidget(self.preview)
         splitter.setStretchFactor(0, 1)
-        splitter.setSizes([800, 500])
+        splitter.setSizes([950, 350])
         layout = QVBoxLayout(self._widget)
         layout.addLayout(top)
         layout.addWidget(splitter, 1)
@@ -222,72 +219,59 @@ class ObjectsMode:
 
     def _fill(self, result: Analysis) -> None:
         self._timeline = Timeline(self._ctx.store.telemetry_logs())
-        self.tree.clear()
+        self.shot_buttons = []
         self.table.setRowCount(0)
         self.table.setRowCount(len(result.objects))
         for row, obj in enumerate(result.objects):
-            first = self._describe(obj.sightings[0])
+            when, tmi = self._describe(obj.sightings[0])
             best = max(obj.sightings, key=lambda s: s.contrast)
             preview = QTableWidgetItem("" if obj.confident else "тёмный, не засчитан")
             preview.setIcon(QIcon(QPixmap.fromImage(_crop_image(best))))
-            cells = [
-                QTableWidgetItem(str(obj.number)),
-                preview,
-                QTableWidgetItem(str(len(obj.sightings))),
-                QTableWidgetItem(", ".join(obj.photo_ids)),
-                QTableWidgetItem(first[0]),
-                QTableWidgetItem(first[1]),
-                QTableWidgetItem(first[2]),
-            ]
-            for col, cell in enumerate(cells):
+            cells = {
+                0: QTableWidgetItem(str(obj.number)),
+                1: preview,
+                2: QTableWidgetItem(str(len(obj.sightings))),
+                4: QTableWidgetItem(when),
+                5: QTableWidgetItem(tmi),
+            }
+            for col, cell in cells.items():
                 if not obj.confident:
                     cell.setForeground(QColor("gray"))
                 self.table.setItem(row, col, cell)
+            self.table.setCellWidget(row, SHOTS_COLUMN, self._shots(obj))
         self.table.resizeColumnsToContents()
-        # Long lists of file names would push the time and telemetry columns off screen.
-        self.table.setColumnWidth(3, min(self.table.columnWidth(3), PHOTOS_WIDTH))
-        if result.objects:
-            self.table.selectRow(0)
 
-    def _show_object(self, row: int) -> None:
-        self.tree.clear()
-        if self.result is None or not 0 <= row < len(self.result.objects):
-            return
-        obj: SceneObject = self.result.objects[row]
+    def _shots(self, obj: SceneObject) -> QWidget:
+        """A button per photo of the object: its picture and the file name."""
+        box = QWidget()
+        layout = QHBoxLayout(box)
+        layout.setContentsMargins(2, 2, 2, 2)
         for s in obj.sightings:
-            self.tree.addTopLevelItem(self._sighting_item(s))
-        first = self.tree.topLevelItem(0)
-        if first is not None:
-            self.tree.setCurrentItem(first)
+            button = QToolButton()
+            button.setIcon(QIcon(QPixmap.fromImage(_crop_image(s))))
+            button.setIconSize(QSize(ICON - 8, ICON - 8))
+            button.setText(s.photo_id.rsplit("/", 1)[-1])
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setCheckable(True)
+            button.clicked.connect(lambda _checked, s=s: self.show_sighting(s))
+            button.setProperty("sighting", s)
+            self.shot_buttons.append(button)
+            layout.addWidget(button)
+        layout.addStretch(1)
+        return box
 
-    def _describe(self, s: Sighting) -> tuple[str, str, str]:
-        """Time, place in the frame and nearest telemetry of a sighting, as shown."""
+    def _describe(self, s: Sighting) -> tuple[str, str]:
+        """Time of the photo of a sighting and its nearest telemetry, as shown."""
         photo = self._photos.get(s.photo_id)
         when = self._timeline.photo_time(photo) if photo is not None else None
-        cx, cy = s.center
-        time_text, tmi = "", "нет данных"
-        if when is not None:
-            time_text = when.time.astimezone().strftime("%d.%m %H:%M:%S")
-            if when.approximate:
-                time_text += " ≈"
-            nearest = self._timeline.nearest(when.time)
-            if nearest:
-                tmi = ", ".join(f"{n.record.type} {n.offset_s:+.0f} с" for n in nearest)
-        return time_text, f"x {cx:.0%}, y {cy:.0%}", tmi
-
-    def _sighting_item(self, s: Sighting) -> QTreeWidgetItem:
-        time_text, place, tmi = self._describe(s)
-        item = QTreeWidgetItem([s.photo_id, time_text, place, tmi])
-        item.setIcon(0, QIcon(QPixmap.fromImage(_crop_image(s))))
-        item.setData(0, SightingRole, s)
-        photo = self._photos.get(s.photo_id)
-        when = self._timeline.photo_time(photo) if photo is not None else None
-        for n in self._timeline.nearest(when.time) if when is not None else []:
-            data = json.dumps(n.record.data, default=dict, ensure_ascii=False)
-            child = QTreeWidgetItem(["", n.record.type, f"{n.offset_s:+.0f} с", data])
-            child.setToolTip(3, data)
-            item.addChild(child)
-        return item
+        if when is None:
+            return "", "нет данных"
+        time_text = when.time.astimezone().strftime("%d.%m %H:%M:%S")
+        if when.approximate:
+            time_text += " ≈"
+        nearest = self._timeline.nearest(when.time)
+        tmi = ", ".join(f"{n.record.type} {n.offset_s:+.0f} с" for n in nearest)
+        return time_text, tmi or "нет данных"
 
     def export_dialog(self) -> Path | None:
         if self.result is None:
@@ -312,11 +296,11 @@ class ObjectsMode:
             return None
         return path
 
-    def _select(self, item: QTreeWidgetItem | None) -> None:
-        sighting = item.data(0, SightingRole) if item is not None else None
-        if not isinstance(sighting, Sighting):
-            return
+    def show_sighting(self, sighting: Sighting) -> None:
+        """Show the photo of ``sighting`` with every picture found in it marked."""
         self._shown = sighting
+        for button in self.shot_buttons:
+            button.setChecked(button.property("sighting") is sighting)
         photo = self._photos.get(sighting.photo_id)
         if photo is None:
             return

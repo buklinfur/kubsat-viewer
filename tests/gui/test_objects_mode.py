@@ -7,9 +7,7 @@ from pathlib import Path
 from pytestqt.qtbot import QtBot
 
 from kubsat_viewer.core.events import ItemAdded
-from kubsat_viewer.core.objects import Sighting
 from kubsat_viewer.modes.objects import ObjectsMode
-from kubsat_viewer.modes.objects.mode import SightingRole
 from kubsat_viewer.ui.main_window import MainWindow
 from tests.core.test_objects import board
 from tests.factories import photo
@@ -45,11 +43,10 @@ def test_board_photos_are_grouped_and_shown(
     item = mode.table.item(1, 2)
     assert item is not None and item.text() == "2"  # picture 2 is in both photos
 
-    mode.table.selectRow(1)
-    assert mode.tree.topLevelItemCount() == 2
-    child = mode.tree.topLevelItem(0)
-    assert child is not None and isinstance(child.data(0, SightingRole), Sighting)
-    mode.tree.setCurrentItem(child)
+    buttons = [b for b in mode.shot_buttons if b.text().startswith("photo_2.")]
+    assert len(buttons) == 3  # pictures 2, 3 and 4 of photo_2
+    buttons[0].click()
+    assert buttons[0].isChecked() and not any(b.isChecked() for b in buttons[1:])
     qtbot.waitUntil(lambda: not mode.preview.pixmap().isNull())
 
     out = mode.export_to(tmp_path / "objects.csv")
