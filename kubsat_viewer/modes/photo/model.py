@@ -1,7 +1,9 @@
-"""Qt list model of the session photos and the target filter.
+"""Qt list model of the session photos and the format filter.
 
-Invariants: row order always equals ``store.items(DataKind.PHOTO)``; the model keeps only
-the id order needed to map rows, everything else is read from the store on demand.
+Invariants: row order always equals ``store.photos()``; the model keeps only the id order
+needed to map rows, everything else is read from the store (and the timeline the mode
+derives from it) on demand. The format filter shows one file per photo: files that differ
+only in extension (``photo_2.jpg``, ``photo_2.bin``) are variants of one photo (D-024).
 """
 
 from __future__ import annotations
@@ -19,7 +21,8 @@ from PySide6.QtGui import QColor, QImage
 from kubsat_viewer.app.bridge import StoreBridge
 from kubsat_viewer.app.images import THUMB_SIZE, ImageLoader
 from kubsat_viewer.core.models import DataKind, Photo
-from kubsat_viewer.core.store import SessionStore
+from kubsat_viewer.core.store import SessionStore, suffix_of, variant_key
+from kubsat_viewer.core.telemetry import PhotoTime, Timeline
 
 PhotoRole = Qt.ItemDataRole.UserRole + 1
 IdRole = Qt.ItemDataRole.UserRole + 2
@@ -51,6 +54,13 @@ def status_text(photo: Photo) -> str:
     return status
 
 
+def time_text(when: PhotoTime | None, fmt: str = "%H:%M:%S") -> str:
+    """Local time of a photo; ``≈`` marks the file time (end of reception, not the shot)."""
+    if when is None:
+        return "—"
+    return ("≈ " if when.approximate else "") + when.time.astimezone().strftime(fmt)
+
+
 def _placeholder() -> QImage:
     image = QImage(THUMB_SIZE, THUMB_SIZE * 3 // 4, QImage.Format.Format_RGB888)
     image.fill(QColor(60, 60, 70))
@@ -69,7 +79,8 @@ class PhotoListModel(QAbstractListModel):
         self._store = store
         self._images = images
         self._placeholder = _placeholder()
-        self._ids = [p.id for p in store.items(DataKind.PHOTO)]
+        self._timeline = Timeline(())
+        self._ids = self._store_order()
         bridge.item_added.connect(self._on_added)
         bridge.item_updated.connect(self._on_updated)
         bridge.item_removed.connect(self._on_removed)
@@ -88,14 +99,13 @@ class PhotoListModel(QAbstractListModel):
         if role == IdRole:
             return item_id
         photo = self._store.get(DataKind.PHOTO, item_id)
-        if photo is None:
+        if not isinstance(photo, Photo):
             return None
         if role == PhotoRole:
             return photo
         if role == Qt.ItemDataRole.DisplayRole:
-            taken = photo.meta.taken_at.strftime("%H:%M:%S") if photo.meta.taken_at else "—"
-            target = photo.meta.target or "без цели"
-            return f"{taken}  {target}\n{status_text(photo)}\n{photo.id}"
+            taken = time_text(self._timeline.photo_time(photo))
+            return f"{taken}\n{status_text(photo)}\n{photo.id}"
         if role == Qt.ItemDataRole.DecorationRole:
             return self._images.request(photo, THUMB_SIZE) or self._placeholder
         if role == Qt.ItemDataRole.ToolTipRole:
@@ -103,6 +113,12 @@ class PhotoListModel(QAbstractListModel):
         if role == Qt.ItemDataRole.ForegroundRole and (photo.warnings or not photo.is_complete):
             return QColor(200, 110, 0)
         return None
+
+    def set_timeline(self, timeline: Timeline) -> None:
+        """Photo times depend on the telemetry (``PHOTO`` records): redraw every row."""
+        self._timeline = timeline
+        if self._ids:
+            self.dataChanged.emit(self.index(0), self.index(len(self._ids) - 1))
 
     def row_of(self, item_id: str) -> int:
         try:
@@ -113,7 +129,7 @@ class PhotoListModel(QAbstractListModel):
     # --- store changes -------------------------------------------------------------------
 
     def _store_order(self) -> list[str]:
-        return [p.id for p in self._store.items(DataKind.PHOTO)]
+        return [p.id for p in self._store.photos()]
 
     def _on_added(self, item: object) -> None:
         if not isinstance(item, Photo):
@@ -159,26 +175,35 @@ class PhotoListModel(QAbstractListModel):
             self.dataChanged.emit(index, index, [Qt.ItemDataRole.DecorationRole])
 
 
-class TargetFilterProxy(QSortFilterProxyModel):
-    """Shows only photos of one target (exact match); ``None`` shows everything."""
+class FormatFilterProxy(QSortFilterProxyModel):
+    """One row per photo: the variant in the chosen format, else the first one by name."""
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._target: str | None = None
+        self._format: str | None = None
+        self._shown: set[str] | None = None  # ids to show; None = everything
 
     @property
-    def target(self) -> str | None:
-        return self._target
+    def format(self) -> str | None:
+        return self._format
 
-    def set_target(self, target: str | None) -> None:
-        if target != self._target:
+    def update(self, ids: list[str], fmt: str | None) -> None:
+        """Recompute which variant each photo shows; cheap when nothing changed."""
+        groups: dict[str, list[str]] = {}
+        for item_id in ids:
+            groups.setdefault(variant_key(item_id), []).append(item_id)
+        shown: set[str] = set()
+        for variants in groups.values():
+            chosen = [v for v in variants if suffix_of(v) == fmt]
+            shown.add(chosen[0] if chosen else min(variants))
+        new = None if len(shown) == len(ids) else shown
+        if (new, fmt) != (self._shown, self._format):
             self.beginFilterChange()
-            self._target = target
+            self._shown, self._format = new, fmt
             self.endFilterChange()
 
     def filterAcceptsRow(self, source_row: int, source_parent: _Index) -> bool:
-        if self._target is None:
+        if self._shown is None:
             return True
         model = self.sourceModel()
-        photo = model.data(model.index(source_row, 0, source_parent), PhotoRole)
-        return isinstance(photo, Photo) and photo.meta.target == self._target
+        return model.data(model.index(source_row, 0, source_parent), IdRole) in self._shown

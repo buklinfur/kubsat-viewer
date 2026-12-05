@@ -14,7 +14,12 @@ Output is deterministic for a given count. The session contains (indices of phot
 - 13: raw VC0706 stream cut at about 60 %, transfer still in progress (no ``finished_at``);
 - 0, 1, 2, 4, 12, 13: contract version 2 with transfer timing and retry counters at
   different link speeds and loss rates (``V2_LINKS``); the rest stay version 1;
-- photos with index >= count // 2 go into the ``photos/`` subfolder.
+- 1:  the same frame also as ``img_0001.bin`` (one photo in two formats, D-024);
+- photos with index >= count // 2 go into the ``photos/`` subfolder;
+- ``telemetry.jsonl`` with TMI_8 every 3 s and TMI_11 every 10 s around the photos (shaped
+  like the stand's records) and a ``PHOTO`` record for every even photo; odd photos get
+  their time from their JSON, photos 3 and 5 (no usable JSON) only from the file time,
+  which is set to a minute after the shot, as the end of the reception would be.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ import io
 import json
 import logging
 import math
+import os
 import random
 import sys
 from collections.abc import Sequence
@@ -37,12 +43,15 @@ from vc0706.testing import make_stream
 
 log = logging.getLogger("make_sample_session")
 
-TARGETS = ("nebula_1", "nebula_2", "nebula_3", "earth_limb")
 START = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone(timedelta(hours=7)))
 SIZE = (640, 480)
 
 NO_JSON, BROKEN_JSON, TRUNCATED, UNKNOWN_FIELDS, BAD_TYPES, UPPER_EXT = 3, 5, 7, 9, 10, 11
 VC0706_FULL, VC0706_CUT = 12, 13
+TWIN = 1  # also written as .bin
+RECEPTION = timedelta(seconds=60)  # from the shot to the end of the frame's transfer
+TELEMETRY_FILE = "telemetry.jsonl"
+EPOCH_1900 = datetime(1900, 1, 1, tzinfo=timezone.utc)
 MIN_COUNT = VC0706_CUT + 1
 CHUNK = 64  # bytes per READ_FBUF request, as the radio team reads the frame
 # index -> (link speed in bytes/s, share of chunks that had to be re-requested)
@@ -57,8 +66,8 @@ def _font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         return ImageFont.load_default()
 
 
-def render_jpeg(index: int, target: str, taken_at: datetime, rng: random.Random) -> bytes:
-    """A recognisable frame: grid, a fuzzy 'object', caption with index, target and time."""
+def render_jpeg(index: int, taken_at: datetime, rng: random.Random) -> bytes:
+    """A recognisable frame: grid, a fuzzy 'object', caption with index and time."""
     image = Image.new("RGB", SIZE, (8, 10, 24))
     draw = ImageDraw.Draw(image)
     for x in range(0, SIZE[0], 64):
@@ -75,7 +84,7 @@ def render_jpeg(index: int, target: str, taken_at: datetime, rng: random.Random)
         fill = tuple(int(c * (0.25 + 0.75 * k)) for c in colour)
         draw.ellipse([cx - r, cy - r * 0.7, cx + r, cy + r * 0.7], fill=fill)
     draw.rectangle([0, SIZE[1] - 64, SIZE[0], SIZE[1]], fill=(0, 0, 0))
-    draw.text((16, SIZE[1] - 58), f"#{index:02d}  {target}", fill=(255, 255, 255), font=_font(26))
+    draw.text((16, SIZE[1] - 58), f"#{index:02d}", fill=(255, 255, 255), font=_font(26))
     draw.text((16, SIZE[1] - 26), taken_at.isoformat(), fill=(180, 180, 180), font=_font(18))
     buffer = io.BytesIO()
     image.save(buffer, "JPEG", quality=85)
@@ -98,25 +107,65 @@ def transfer_timing(
     return timing
 
 
-def telemetry(index: int, count: int) -> dict[str, object]:
-    """Plausible target, GLONASS position and sensors of photo ``index`` out of ``count``.
+def tmi_line(time: datetime, kind: str, data: dict[str, object]) -> str:
+    """A telemetry log line as the ground station writes it (seconds since 1900, UTC)."""
+    stamp = round((time - EPOCH_1900).total_seconds())
+    return json.dumps({"timestamp": stamp, "type": kind, "data": data}, separators=(",", ":"))
 
-    Positions follow an orbit-like arc over Siberia; also used by tools/simulate_downlink.py.
-    """
-    t = index / max(count - 1, 1)
+
+def tmi_8(t: float) -> dict[str, object]:
+    """Sun sensors and gyros (ДСГ) at ``t`` seconds of a slow tumble; raw integers like the
+    stand: only one sensor sees the Sun (-0.002 means "no Sun"), ``mag`` is always zero."""
+    angle = t / 600
+    sun = [round(math.cos(angle) * 0.3, 3), round(math.sin(angle) * 0.3, 3), 0.954]
+    rate = [round(15 * math.sin(t / 97)), round(-12 + 3 * math.cos(t / 61)), 14]
+    dark = [-0.002, -0.002, -0.002]
     return {
-        "target": TARGETS[index % len(TARGETS)],
-        "position": {
-            "lat": round(48.0 + 12.0 * math.sin(math.pi * t), 4),
-            "lon": round(70.0 + 30.0 * t, 4),
-            "alt_m": 520000,
-        },
-        "sensors": {
-            "sun_vector": [round(math.cos(t), 3), round(math.sin(t), 3), 0.4],
-            "wheel_rpm": 1200 + 25 * index,
-            "orientation_no": index % 4 + 1,
-        },
+        "sun_vector": sun,
+        "dsg_sun_vector": [dark, dark, dark, dark, dark, sun],
+        "gyro": rate,
+        "dsg_gyro": [[0, 0, 0], [r + 10 for r in rate], [0, 0, 0], rate, [0, 0, 0], rate],
+        "mag": [0, 0, 0],
+        "dsg_mag": [[0, 0, 0], [977, 556, 4265], [0, 0, 0], [840, 1647, 2310], [0, 0, 0], sun],
+        "crc16": round(t * 7919) % 65536,
     }
+
+
+def tmi_11(t: float) -> dict[str, object]:
+    """Reaction wheels (БДМ): wheel 1 spins up and down, the others are off."""
+    speed = round(300 * math.sin(t / 300), 1)
+    power = [{"supply_voltage": 0, "current": 0, "motor_voltage": 0} for _ in range(4)]
+    power[0] = {"supply_voltage": 12000, "current": 80 + abs(round(speed / 5)), "motor_voltage": 0}
+    return {
+        "bdm_stream_status": 1,
+        "bdm_id": [1, 0, 0, 0],
+        "bdm_rs485_status": [0, 0, 0, 0],
+        "bdm_comm_error_count": [0, 0, 0, 0],
+        "poll_period": 10,
+        "bdm_ang_rate": [speed, 0.0, 0.0, 0.0],
+        "bdm_power": power,
+        "bdm_accel": [[0, 0, 0]] * 4,
+        "bdm_board_temp": [24 + round(t / 300) % 5, 0, 0, 0],
+        "crc16": round(t * 104729) % 65536,
+    }
+
+
+def telemetry_lines(start: datetime, end: datetime) -> list[str]:
+    """TMI_8 every 3 s and TMI_11 every 10 s from ``start`` to ``end``; deterministic."""
+    lines = []
+    for second in range(0, int((end - start).total_seconds()) + 1):
+        time = start + timedelta(seconds=second)
+        if second % 3 == 0:
+            lines.append(tmi_line(time, "TMI_8", tmi_8(second)))
+        if second % 10 == 0:
+            lines.append(tmi_line(time, "TMI_11", tmi_11(second)))
+    return lines
+
+
+def _received(path: Path, taken_at: datetime) -> None:
+    """File time as at the stand: the end of the reception, a minute after the shot."""
+    stamp = (taken_at + RECEPTION).timestamp()
+    os.utime(path, (stamp, stamp))
 
 
 def make_session(root: Path, count: int = MIN_COUNT) -> list[Path]:
@@ -127,31 +176,24 @@ def make_session(root: Path, count: int = MIN_COUNT) -> list[Path]:
     photos_dir.mkdir(exist_ok=True)
     jpegs: list[Path] = []
     for i in range(count):
-        target = TARGETS[i % len(TARGETS)]
         taken_at = START + timedelta(seconds=90 * i)
         directory = photos_dir if i >= count // 2 else root
         ext = {UPPER_EXT: ".JPEG", VC0706_FULL: ".vc0706", VC0706_CUT: ".vc0706"}.get(i, ".jpg")
         jpeg_path = directory / f"img_{i:04d}{ext}"
-        data = render_jpeg(i, target, taken_at, rng)
+        data = render_jpeg(i, taken_at, rng)
 
         meta: dict[str, object] = {
             "contract": 1,
             "taken_at": taken_at.isoformat(),
-            **telemetry(i, count),
             "transfer": {"bytes_expected": len(data), "bytes_received": len(data)},
         }
         if i == TRUNCATED:
             data = data[: len(data) // 2]
             meta["transfer"] = {"bytes_expected": len(data) * 2, "bytes_received": len(data)}
         if i == UNKNOWN_FIELDS:
-            sensors = meta["sensors"]
-            assert isinstance(sensors, dict)
-            sensors["gyro"] = [0.01, -0.02, 0.0]
             meta["radio"] = {"rssi": -97, "snr": 7.5}
         if i == BAD_TYPES:
-            sensors = meta["sensors"]
-            assert isinstance(sensors, dict)
-            sensors["wheel_rpm"] = "fast"
+            meta["contract"] = "one"
             meta["taken_at"] = taken_at.replace(tzinfo=None).isoformat()
 
         if i in (VC0706_FULL, VC0706_CUT):
@@ -170,12 +212,24 @@ def make_session(root: Path, count: int = MIN_COUNT) -> list[Path]:
                 data = data[: len(data) * 6 // 10]
 
         jpeg_path.write_bytes(data)
+        if i == TWIN:
+            jpeg_path.with_suffix(".bin").write_bytes(data)
+            _received(jpeg_path.with_suffix(".bin"), taken_at)
+        _received(jpeg_path, taken_at)
         json_path = jpeg_path.with_suffix(".json")
         if i == BROKEN_JSON:
-            json_path.write_text('{"contract": 1, "target": "nebula_', encoding="utf-8")
+            json_path.write_text('{"contract": 1, "taken_at": "2026-', encoding="utf-8")
         elif i != NO_JSON:
             json_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         jpegs.append(jpeg_path)
+    end = START + timedelta(seconds=90 * (count - 1))
+    lines = telemetry_lines(START - timedelta(minutes=5), end + timedelta(minutes=5))
+    lines += [
+        tmi_line(START + timedelta(seconds=90 * i), "PHOTO", {"name": p.name})
+        for i, p in enumerate(jpegs)
+        if i % 2 == 0
+    ]
+    (root / TELEMETRY_FILE).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return jpegs
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -30,3 +31,6 @@ def window(qtbot: QtBot, settings: Settings) -> Iterator[MainWindow]:
     qtbot.addWidget(win)
     yield win
     win.close()
+    win.deleteLater()
+    del win
+    gc.collect()  # here, not later in some test's source thread: Qt objects die in the GUI thread

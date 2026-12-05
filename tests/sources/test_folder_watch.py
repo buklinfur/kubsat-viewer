@@ -12,9 +12,10 @@ from pathlib import Path
 import pytest
 
 from kubsat_viewer.core.events import Event, ItemAdded, ItemRemoved, ItemUpdated, SourceError
-from kubsat_viewer.core.models import DataKind, Photo
+from kubsat_viewer.core.models import DataKind, Photo, TelemetryLog
 from kubsat_viewer.sources import folder as folder_module
 from kubsat_viewer.sources.folder import FolderSource
+from tests.factories import T0, tmi_line
 from tests.vc0706.conftest import make_jpeg
 from vc0706 import MAGIC
 from vc0706.testing import offsets_record
@@ -126,8 +127,14 @@ def test_metadata_replaced_updates_and_unchanged_files_stay_quiet(
     assert w.quiet() == []
     write_json(tmp_path / "a.json", {"target": "mars"})  # same length: inode tells the change
     event = w.wait_for(photo_event(ItemUpdated, "a.jpg"))
-    assert isinstance(event, ItemUpdated) and event.item.meta.target == "mars"
-    os.utime(tmp_path / "a.jpg")  # touched, content the same: photo equal, nothing emitted
+    assert isinstance(event, ItemUpdated) and event.item.meta.extra.get("target") == "mars"
+    os.utime(tmp_path / "a.jpg", (1_000_000_000, 1_000_000_000))  # touched: only the time
+    w.wait_for(
+        lambda e: isinstance(e, ItemUpdated)
+        and isinstance(e.item, Photo)
+        and e.item.file_time is not None
+        and e.item.file_time.timestamp() == 1_000_000_000
+    )
     assert w.quiet() == []
 
 
@@ -158,7 +165,7 @@ def test_broken_json_warns_only_until_it_is_fixed(
     (tmp_path / "a.json").write_text('{"target": "moon"}', encoding="utf-8")
     fixed = w.wait_for(photo_event(ItemUpdated, "a.jpg"))
     assert isinstance(fixed, ItemUpdated)
-    assert fixed.item.warnings == () and fixed.item.meta.target == "moon"
+    assert fixed.item.warnings == () and fixed.item.meta.extra.get("target") == "moon"
 
 
 def test_unreadable_file_is_reported_once(
@@ -215,3 +222,18 @@ def test_without_watch_start_returns_after_the_scan(tmp_path: Path) -> None:
     events: list[Event] = []
     FolderSource(str(tmp_path)).start(events.append)
     assert [type(e) for e in events] == [ItemAdded]
+
+
+def test_growing_telemetry_log_is_updated(tmp_path: Path, watch: Callable[[], Watcher]) -> None:
+    path = tmp_path / "telemetry.jsonl"
+    path.write_text(tmi_line(T0, gyro=[1]) + "\n", encoding="utf-8")
+    w = watch()
+    w.wait_for(lambda e: isinstance(e, ItemAdded) and isinstance(e.item, TelemetryLog))
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(tmi_line(T0, "TMI_11", poll_period=5) + "\n" + '{"timestamp": 4')  # mid-line
+    event = w.wait_for(lambda e: isinstance(e, ItemUpdated))
+    assert isinstance(event, ItemUpdated) and isinstance(event.item, TelemetryLog)
+    assert len(event.item.records) == 2 and event.item.warnings == ()
+    path.unlink()
+    gone = w.wait_for(lambda e: isinstance(e, ItemRemoved))
+    assert gone == ItemRemoved(DataKind.TELEMETRY, "telemetry.jsonl")

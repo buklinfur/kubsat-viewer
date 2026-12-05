@@ -17,7 +17,8 @@ Invariants:
   keeps open is updated lazily.
 - ``<stem>.json`` next to any decodable file is its metadata; ``*.json`` files themselves
   and ``*.tmp`` files (half-written, see the atomic write rule) are never offered to
-  decoders. Files no decoder knows are skipped with a debug log line.
+  decoders. ``*.jsonl`` files are telemetry logs (one ``TelemetryLog`` item each) and are
+  watched like photos. Files no decoder knows are skipped with a debug log line.
 - File-system problems become ``SourceError`` events; a file that cannot be read is
   skipped with a ``SourceError`` (once per state of the file, not on every poll), while
   unreadable metadata only adds a warning. A decoder that raises despite its contract is
@@ -33,11 +34,20 @@ import logging
 import os
 import threading
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from kubsat_viewer.core.contract import parse_meta
-from kubsat_viewer.core.events import Emit, ItemAdded, ItemRemoved, ItemUpdated, SourceError
-from kubsat_viewer.core.models import DataKind, Photo
+from kubsat_viewer.core.events import (
+    Emit,
+    Item,
+    ItemAdded,
+    ItemRemoved,
+    ItemUpdated,
+    SourceError,
+)
+from kubsat_viewer.core.models import Photo, TelemetryLog
+from kubsat_viewer.core.telemetry import parse_log
 from kubsat_viewer.decoders import registry as decoders
 from kubsat_viewer.decoders.base import HEAD_SIZE, Decoder
 from kubsat_viewer.sources.base import SourceOpenError
@@ -46,6 +56,7 @@ log = logging.getLogger(__name__)
 
 PHOTOS_SUBDIR = "photos"
 META_SUFFIX = ".json"
+TELEMETRY_SUFFIX = ".jsonl"
 TEMP_SUFFIX = ".tmp"
 POLL_INTERVAL = 0.5  # seconds between polls while watching; read at every wait (tests patch it)
 
@@ -69,6 +80,7 @@ def load_photo(root: Path, path: Path, meta_file: Path | None, decoder: Decoder)
     if meta_warnings:
         meta = dataclasses.replace(meta, warnings=meta.warnings + meta_warnings)
     decoded = decoder.decode(raw, meta)
+    mtime = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
     return Photo(
         id=path.relative_to(root).as_posix(),
         path=path,
@@ -80,6 +92,15 @@ def load_photo(root: Path, path: Path, meta_file: Path | None, decoder: Decoder)
         gaps=decoded.gaps,
         # Keep bytes in memory only when they are not simply the file (D-015).
         jpeg=None if decoded.jpeg == raw else decoded.jpeg,
+        file_time=mtime,
+    )
+
+
+def load_log(root: Path, path: Path) -> TelemetryLog:
+    """Build a ``TelemetryLog`` from a JSON Lines file. Raises ``OSError`` if unreadable."""
+    records, warnings = parse_log(path.read_bytes())
+    return TelemetryLog(
+        id=path.relative_to(root).as_posix(), path=path, records=records, warnings=warnings
     )
 
 
@@ -94,7 +115,7 @@ def _stamp(path: Path) -> _Stamp:
 @dataclass(frozen=True)
 class _Known:
     stamps: tuple[_Stamp, _Stamp | None]  # the file and its metadata when it was read
-    photo: Photo
+    item: Item
 
 
 class FolderSource:
@@ -119,7 +140,7 @@ class FolderSource:
         log.info("Scanning %s", self.root)
         count = self._poll(emit, initial=True)
         stopped = " (stopped)" if self._stopped.is_set() else ""
-        log.info("Scan of %s finished: %d photos%s", self.root, count, stopped)
+        log.info("Scan of %s finished: %d items%s", self.root, count, stopped)
         if not self.watch or self._stopped.is_set():
             return
         log.info("Watching %s every %.1f s", self.root, POLL_INTERVAL)
@@ -128,7 +149,7 @@ class FolderSource:
         log.info("Stopped watching %s", self.root)
 
     def _poll(self, emit: Emit, *, initial: bool) -> int:
-        """One pass over the folders; returns how many photos were added."""
+        """One pass over the folders; returns how many items were added."""
         directories = self._directories(emit, initial)
         if directories is None:
             return 0
@@ -145,7 +166,8 @@ class FolderSource:
             return added
         for path in sorted(p for p in self._known if p not in seen):
             if path.parent not in self._unlisted:
-                emit(ItemRemoved(DataKind.PHOTO, self._known.pop(path).photo.id))
+                item = self._known.pop(path).item
+                emit(ItemRemoved(item.kind, item.id))
         for path in [p for p in self._skipped if p not in seen]:
             del self._skipped[path]
         return added
@@ -200,18 +222,18 @@ class FolderSource:
             known = self._known.get(path)
             if (known is not None and known.stamps == stamps) or self._skipped.get(path) == stamps:
                 continue
-            photo = self._load(path, meta_file, stamps, emit)
-            if photo is None:
-                if known is not None:  # was a photo, no longer decodable or readable
+            item = self._load(path, meta_file, stamps, emit)
+            if item is None:
+                if known is not None:  # was an item, no longer decodable or readable
                     del self._known[path]
-                    emit(ItemRemoved(DataKind.PHOTO, known.photo.id))
+                    emit(ItemRemoved(known.item.kind, known.item.id))
                 continue
-            self._known[path] = _Known(stamps, photo)
+            self._known[path] = _Known(stamps, item)
             if known is None:
-                emit(ItemAdded(photo))
+                emit(ItemAdded(item))
                 added += 1
-            elif photo != known.photo:
-                emit(ItemUpdated(photo))
+            elif item != known.item:
+                emit(ItemUpdated(item))
         return added
 
     @staticmethod
@@ -225,14 +247,17 @@ class FolderSource:
 
     def _load(
         self, path: Path, meta_file: Path | None, stamps: tuple[_Stamp, _Stamp | None], emit: Emit
-    ) -> Photo | None:
+    ) -> Item | None:
         try:
-            decoder = decoders.find(path, read_head(path))
-            if decoder is None:
-                log.debug("No decoder for %s, skipped", path)
-                self._skipped[path] = stamps
-                return None
-            photo = load_photo(self.root, path, meta_file, decoder)
+            if path.suffix.lower() == TELEMETRY_SUFFIX:
+                item: Item = load_log(self.root, path)
+            else:
+                decoder = decoders.find(path, read_head(path))
+                if decoder is None:
+                    log.debug("No decoder for %s, skipped", path)
+                    self._skipped[path] = stamps
+                    return None
+                item = load_photo(self.root, path, meta_file, decoder)
         except OSError as exc:
             emit(SourceError(f"cannot read file: {exc.strerror or exc}", str(path)))
             self._skipped[path] = stamps
@@ -243,4 +268,4 @@ class FolderSource:
             self._skipped[path] = stamps
             return None
         self._skipped.pop(path, None)
-        return photo
+        return item

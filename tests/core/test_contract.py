@@ -6,14 +6,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from kubsat_viewer.core.contract import parse_meta
-from kubsat_viewer.core.models import PhotoMeta, Position, SensorData, TransferInfo
+from kubsat_viewer.core.models import PhotoMeta, TransferInfo
 
 FULL = {
     "contract": 1,
     "taken_at": "2026-12-04T10:31:05+07:00",
-    "target": "nebula_3",
-    "position": {"lat": 54.84, "lon": 83.09, "alt_m": 520000},
-    "sensors": {"sun_vector": [0.1, 0.9, 0.4], "wheel_rpm": 1200, "orientation_no": 2},
     "transfer": {"bytes_expected": 15360, "bytes_received": 15360},
 }
 
@@ -27,12 +24,8 @@ def test_contract_example_parses_without_warnings() -> None:
     assert meta.warnings == ()
     assert meta.contract == 1
     assert meta.taken_at == datetime(2026, 12, 4, 10, 31, 5, tzinfo=timezone(timedelta(hours=7)))
-    assert meta.target == "nebula_3"
-    assert meta.position == Position(54.84, 83.09, 520000.0)
-    assert meta.sensors == SensorData((0.1, 0.9, 0.4), 1200.0, 2)
     assert meta.transfer == TransferInfo(15360, 15360)
     assert dict(meta.extra) == {}
-    assert meta.has_telemetry
 
 
 def test_no_file_means_empty_meta_without_warnings() -> None:
@@ -42,7 +35,6 @@ def test_no_file_means_empty_meta_without_warnings() -> None:
 def test_empty_object_is_valid() -> None:
     meta = parse({})
     assert meta == PhotoMeta()
-    assert not meta.has_telemetry
 
 
 @pytest.mark.parametrize(
@@ -51,7 +43,7 @@ def test_empty_object_is_valid() -> None:
 )
 def test_broken_json_gives_empty_meta_and_one_warning(raw: bytes) -> None:
     meta = parse_meta(raw)
-    assert meta.target is None and meta.position is None
+    assert meta.taken_at is None and meta.transfer is None
     assert len(meta.warnings) == 1
     assert meta.warnings[0].startswith("metadata ignored")
 
@@ -62,8 +54,8 @@ def test_deeply_nested_json_does_not_crash() -> None:
 
 
 def test_utf8_bom_is_accepted() -> None:
-    meta = parse_meta(b"\xef\xbb\xbf" + json.dumps({"target": "луна"}).encode("utf-8"))
-    assert meta.target == "луна"
+    meta = parse_meta(b"\xef\xbb\xbf" + json.dumps({"note": "луна"}).encode("utf-8"))
+    assert meta.extra["note"] == "луна"
     assert meta.warnings == ()
 
 
@@ -71,7 +63,7 @@ def test_unknown_fields_go_to_extra_with_dotted_paths() -> None:
     meta = parse(
         {
             **FULL,
-            "sensors": {**FULL["sensors"], "gyro": [0.1, 0.2, 0.3]},  # type: ignore[dict-item]
+            "target": "nebula_3",
             "position": {"lat": 1, "lon": 2, "fix": {"sats": 7, "hdop": 1.2}},
             "radio": {"rssi": -97, "nested": {"deep": True}},
             "note": "hello",
@@ -79,7 +71,9 @@ def test_unknown_fields_go_to_extra_with_dotted_paths() -> None:
         }
     )
     assert dict(meta.extra) == {
-        "sensors.gyro": [0.1, 0.2, 0.3],
+        "target": "nebula_3",
+        "position.lat": 1,
+        "position.lon": 2,
         "position.fix.sats": 7,
         "position.fix.hdop": 1.2,
         "radio.rssi": -97,
@@ -102,17 +96,8 @@ def test_extra_is_read_only() -> None:
         ({"contract": "1"}, "contract"),
         ({"taken_at": 12345}, "taken_at"),
         ({"taken_at": "yesterday"}, "taken_at"),
-        ({"target": 7}, "target"),
-        ({"sensors": {"wheel_rpm": "fast"}}, "sensors.wheel_rpm"),
-        ({"sensors": {"wheel_rpm": True}}, "sensors.wheel_rpm"),
-        ({"sensors": {"orientation_no": 2.5}}, "sensors.orientation_no"),
-        ({"sensors": {"sun_vector": [1, 2]}}, "sensors.sun_vector"),
-        ({"sensors": {"sun_vector": [1, "2", 3]}}, "sensors.sun_vector"),
-        ({"sensors": {"sun_vector": "up"}}, "sensors.sun_vector"),
         ({"transfer": {"bytes_expected": -1}}, "transfer.bytes_expected"),
         ({"transfer": {"bytes_received": 1.5}}, "transfer.bytes_received"),
-        ({"position": "54,83"}, "position"),
-        ({"sensors": [1, 2]}, "sensors"),
         ({"transfer": None}, "transfer"),
     ],
 )
@@ -123,9 +108,9 @@ def test_wrong_type_is_dropped_with_warning(obj: dict[str, object], path: str) -
 
 
 def test_wrong_field_does_not_affect_neighbours() -> None:
-    meta = parse({"sensors": {"wheel_rpm": "fast", "orientation_no": 3}, "target": "moon"})
-    assert meta.sensors == SensorData(None, None, 3)
-    assert meta.target == "moon"
+    meta = parse({"transfer": {"bytes_expected": "many", "bytes_received": 3}, "note": "x"})
+    assert meta.transfer == TransferInfo(None, 3)
+    assert meta.extra["note"] == "x"
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -136,9 +121,9 @@ def test_known_contract_versions_do_not_warn(version: int) -> None:
 
 @pytest.mark.parametrize("version", [0, 3, 17])
 def test_unknown_contract_version_warns_but_parses(version: int) -> None:
-    meta = parse({"contract": version, "target": "moon"})
+    meta = parse({"contract": version, "taken_at": "2026-12-04T03:31:05Z"})
     assert meta.contract == version
-    assert meta.target == "moon"
+    assert meta.taken_at is not None
     assert meta.warnings == (f"contract: version {version} is unknown; parsed as 2",)
 
 
@@ -236,34 +221,7 @@ def test_taken_at_with_z_suffix() -> None:
     assert meta.taken_at == datetime(2026, 12, 4, 3, 31, 5, tzinfo=timezone.utc)
 
 
-def test_position_requires_lat_and_lon() -> None:
-    meta = parse({"position": {"lat": 54.0}})
-    assert meta.position is None
-    assert meta.warnings == ("position: both lat and lon are required; position ignored",)
-
-
-def test_position_without_altitude() -> None:
-    assert parse({"position": {"lat": 1, "lon": 2}}).position == Position(1.0, 2.0, None)
-
-
-@pytest.mark.parametrize("field,value", [("lat", 91), ("lat", -90.5), ("lon", 180.1)])
-def test_position_out_of_range(field: str, value: float) -> None:
-    pos = {"lat": 10, "lon": 20, field: value}
-    meta = parse({"position": pos})
-    assert meta.position is None
-    assert any(w.startswith(f"position.{field}: out of range") for w in meta.warnings)
-
-
-def test_position_boundaries_are_valid() -> None:
-    assert parse({"position": {"lat": -90, "lon": 180}}).position == Position(-90.0, 180.0)
-
-
 def test_received_more_than_expected_warns() -> None:
     meta = parse({"transfer": {"bytes_expected": 10, "bytes_received": 12}})
     assert meta.transfer == TransferInfo(10, 12)
     assert meta.warnings and meta.warnings[0].startswith("transfer:")
-
-
-def test_sensors_only_counts_as_telemetry() -> None:
-    assert parse({"sensors": {"wheel_rpm": 5}}).has_telemetry
-    assert not parse({"sensors": {}}).has_telemetry

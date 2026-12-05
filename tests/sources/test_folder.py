@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 
 from kubsat_viewer.core.events import Event, ItemAdded, SourceError
-from kubsat_viewer.core.models import Photo, PhotoMeta
+from kubsat_viewer.core.models import Photo, PhotoMeta, TelemetryLog
 from kubsat_viewer.decoders import registry as decoder_registry
 from kubsat_viewer.decoders.base import DecodedImage
-from tests.factories import write_stand_folder
+from tests.factories import T0, tmi_line, write_stand_folder
 from tests.vc0706.conftest import make_jpeg
 from vc0706.testing import make_stream
 from kubsat_viewer.sources import folder as folder_module
@@ -24,7 +24,7 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 32 + b"\xff\xd9"
 def scan(root: Path) -> tuple[list[Photo], list[SourceError]]:
     events: list[Event] = []
     FolderSource(str(root)).start(events.append)
-    photos = [e.item for e in events if isinstance(e, ItemAdded)]
+    photos = [e.item for e in events if isinstance(e, ItemAdded) and isinstance(e.item, Photo)]
     errors = [e for e in events if isinstance(e, SourceError)]
     assert len(photos) + len(errors) == len(events)
     return photos, errors
@@ -79,7 +79,7 @@ def test_metadata_is_attached(tmp_path: Path) -> None:
     (tmp_path / "B.JSON").write_text(json.dumps({"target": "earth"}), encoding="utf-8")
     (tmp_path / "c.jpg").write_bytes(JPEG)
     photos, _ = scan(tmp_path)
-    assert [p.meta.target for p in photos] == ["moon", "earth", None]
+    assert [p.meta.extra.get("target") for p in photos] == ["moon", "earth", None]
     assert photos[2].warnings == ()
 
 
@@ -227,7 +227,7 @@ def test_signature_wins_over_extension(tmp_path: Path) -> None:
     (tmp_path / "frame.json").write_text(json.dumps({"target": "moon"}), encoding="utf-8")
     (photo,), errors = scan(tmp_path)
     assert errors == []
-    assert photo.id == "frame.bin" and photo.meta.target == "moon"
+    assert photo.id == "frame.bin" and photo.meta.extra.get("target") == "moon"
     assert photo.jpeg is None  # plain JPEG: bytes stay on disk
 
 
@@ -257,7 +257,7 @@ def test_vc0706_stream_is_found_and_assembled(tmp_path: Path) -> None:
     by_id = {p.id: p for p in photos}
     full, partial = by_id["photos/0007.vc0706"], by_id["0008.vc0706"]
     assert full.is_complete and full.completeness == 1.0 and full.jpeg == jpeg
-    assert partial.meta.target == "moon" and not partial.is_complete
+    assert partial.meta.extra.get("target") == "moon" and not partial.is_complete
     assert partial.completeness is not None and 0.5 < partial.completeness < 0.7
     assert partial.jpeg is not None and partial.chunk_map == ((0, len(partial.jpeg)),)
 
@@ -297,3 +297,19 @@ def test_assembled_bytes_are_kept_and_decoder_bugs_reported(
     assert photos[0].jpeg == JPEG and photos[0].warnings == ("w",)
     assert photos[0].completeness is None
     assert len(errors) == 1 and "decoder bug" in errors[0].message
+
+
+def test_telemetry_log_is_an_item_and_file_time_is_set(tmp_path: Path) -> None:
+    (tmp_path / "photo_1.jpg").write_bytes(make_jpeg(1))
+    os.utime(tmp_path / "photo_1.jpg", (1_800_000_000, 1_800_000_000))
+    lines = [tmi_line(T0, gyro=[1, 2, 3]), "garbage", tmi_line(T0, "TMI_11", poll_period=5)]
+    (tmp_path / "telemetry.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    events: list[Event] = []
+    FolderSource(str(tmp_path)).start(events.append)
+    items = [e.item for e in events if isinstance(e, ItemAdded)]
+    logs = [i for i in items if isinstance(i, TelemetryLog)]
+    photos = [i for i in items if isinstance(i, Photo)]
+    assert [log.id for log in logs] == ["telemetry.jsonl"]
+    assert [r.type for r in logs[0].records] == ["TMI_8", "TMI_11"]
+    assert logs[0].warnings == ("line 2: invalid JSON",)
+    assert photos[0].file_time is not None and photos[0].file_time.timestamp() == 1_800_000_000

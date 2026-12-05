@@ -25,7 +25,7 @@ def test_open_folder_loads_all_photos(qtbot: QtBot, sample_session: Path) -> Non
     store, runner = make_runner()
     with qtbot.waitSignal(runner.finished, timeout=5000):
         runner.open("folder", str(sample_session))
-    qtbot.waitUntil(lambda: store.count(DataKind.PHOTO) == 14)
+    qtbot.waitUntil(lambda: store.count(DataKind.PHOTO) == 15)
     assert not runner.is_running
     assert (runner.source_name, runner.uri) == ("folder", str(sample_session))
 
@@ -49,12 +49,12 @@ def test_failed_open_keeps_current_session(
     store, runner = make_runner()
     with qtbot.waitSignal(runner.finished, timeout=5000):
         runner.open("folder", str(sample_session))
-    qtbot.waitUntil(lambda: store.count(DataKind.PHOTO) == 14)
+    qtbot.waitUntil(lambda: store.count(DataKind.PHOTO) == 15)
     with pytest.raises(SourceOpenError):
         runner.open("folder", str(tmp_path / "missing"))
     with pytest.raises(KeyError):
         runner.open("nope", str(sample_session))
-    assert store.count(DataKind.PHOTO) == 14
+    assert store.count(DataKind.PHOTO) == 15
     assert runner.uri == str(sample_session)
 
 

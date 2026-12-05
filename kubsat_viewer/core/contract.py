@@ -11,19 +11,18 @@ is a subset of version 2, so both parse by the same rules without a warning.
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Mapping
 from datetime import datetime
 from types import MappingProxyType
 
-from kubsat_viewer.core.models import PhotoMeta, Position, SensorData, TransferInfo
+from kubsat_viewer.core.models import PhotoMeta, TransferInfo
 
 CONTRACT_VERSION = 2
 KNOWN_VERSIONS = (1, 2)
 
-_KNOWN_TOP = {"contract", "taken_at", "target", "position", "sensors", "transfer"}
-_KNOWN_POSITION = {"lat", "lon", "alt_m"}
-_KNOWN_SENSORS = {"sun_vector", "wheel_rpm", "orientation_no"}
+# Telemetry comes from the session's telemetry log (core.telemetry); older fields such as
+# target, position and sensors are no longer interpreted and land in ``extra`` (D-023).
+_KNOWN_TOP = {"contract", "taken_at", "transfer"}
 _KNOWN_TRANSFER = {
     "bytes_expected",
     "bytes_received",
@@ -60,17 +59,6 @@ def _flatten(out: dict[str, object], path: str, value: object) -> None:
 
 def _type_name(value: object) -> str:
     return "null" if value is None else type(value).__name__
-
-
-def _number(ctx: _Ctx, data: Mapping[str, object], path: str, key: str) -> float | None:
-    if key not in data:
-        return None
-    value = data[key]
-    # bool is an int subclass in Python but never a number in the contract.
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        ctx.warn(path, f"expected a number, got {_type_name(value)}")
-        return None
-    return float(value)
 
 
 def _integer(
@@ -113,53 +101,6 @@ def _datetime(ctx: _Ctx, data: Mapping[str, object], path: str, key: str) -> dat
     # A naive time is local time of this computer (contract rule 6); attaching the local
     # offset makes all timestamps comparable.
     return parsed if parsed.tzinfo is not None else parsed.astimezone()
-
-
-def _parse_position(ctx: _Ctx, raw: Mapping[str, object]) -> Position | None:
-    data = _section(ctx, raw, "position")
-    if data is None:
-        return None
-    ctx.keep_unknown(data, _KNOWN_POSITION, "position.")
-    lat = _number(ctx, data, "position.lat", "lat")
-    lon = _number(ctx, data, "position.lon", "lon")
-    alt = _number(ctx, data, "position.alt_m", "alt_m")
-    if lat is not None and not -90.0 <= lat <= 90.0:
-        ctx.warn("position.lat", f"out of range -90..90: {lat}")
-        lat = None
-    if lon is not None and not -180.0 <= lon <= 180.0:
-        ctx.warn("position.lon", f"out of range -180..180: {lon}")
-        lon = None
-    if lat is None or lon is None:
-        if (lat is None) != (lon is None) or alt is not None:
-            ctx.warn("position", "both lat and lon are required; position ignored")
-        return None
-    return Position(lat=lat, lon=lon, alt_m=alt)
-
-
-def _parse_sensors(ctx: _Ctx, raw: Mapping[str, object]) -> SensorData | None:
-    data = _section(ctx, raw, "sensors")
-    if data is None:
-        return None
-    ctx.keep_unknown(data, _KNOWN_SENSORS, "sensors.")
-    sun: tuple[float, float, float] | None = None
-    if "sun_vector" in data:
-        value = data["sun_vector"]
-        if (
-            isinstance(value, list)
-            and len(value) == 3
-            and all(
-                isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c)
-                for c in value
-            )
-        ):
-            sun = (float(value[0]), float(value[1]), float(value[2]))
-        else:
-            ctx.warn("sensors.sun_vector", f"expected an array of 3 numbers, got {value!r}")
-    return SensorData(
-        sun_vector=sun,
-        wheel_rpm=_number(ctx, data, "sensors.wheel_rpm", "wheel_rpm"),
-        orientation_no=_integer(ctx, data, "sensors.orientation_no", "orientation_no"),
-    )
 
 
 def _parse_transfer(ctx: _Ctx, raw: Mapping[str, object]) -> TransferInfo | None:
@@ -214,18 +155,9 @@ def parse_meta(raw: bytes | None) -> PhotoMeta:
     contract = _integer(ctx, data, "contract", "contract")
     if contract is not None and contract not in KNOWN_VERSIONS:
         ctx.warn("contract", f"version {contract} is unknown; parsed as {CONTRACT_VERSION}")
-    target: str | None = None
-    if "target" in data:
-        if isinstance(data["target"], str):
-            target = data["target"]
-        else:
-            ctx.warn("target", f"expected a string, got {_type_name(data['target'])}")
     return PhotoMeta(
         contract=contract,
         taken_at=_datetime(ctx, data, "taken_at", "taken_at"),
-        target=target,
-        position=_parse_position(ctx, data),
-        sensors=_parse_sensors(ctx, data),
         transfer=_parse_transfer(ctx, data),
         extra=MappingProxyType(ctx.extra),
         warnings=tuple(ctx.warnings),

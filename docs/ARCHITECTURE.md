@@ -36,18 +36,19 @@ flowchart TD
 
 | Модуль | Назначение |
 |---|---|
-| `core/models.py` | Объекты-значения: `DataKind`, `Position`, `SensorData`, `TransferInfo`, `PhotoMeta`, `Photo` |
+| `core/models.py` | Объекты-значения: `DataKind`, `TransferInfo`, `PhotoMeta`, `Photo`, `TelemetryRecord`, `TelemetryLog` |
 | `core/events.py` | События источника: `ItemAdded`, `ItemUpdated`, `ItemRemoved`, `SourceError`; типы `Event`, `Emit` |
 | `core/contract.py` | Разбор JSON-метаданных по `DATA_CONTRACT.md`; без исключений |
+| `core/telemetry.py` | Разбор журнала ТМИ (JSON Lines), `Timeline`: время снимка, ближайшая запись каждого типа, ряды для графиков (D-023) |
 | `decoders/base.py` | Протокол `Decoder`, результат `DecodedImage` (JPEG, полнота, карта докачки, пропуски) |
 | `decoders/registry.py` | Реестр декодеров: сначала сигнатура, затем расширение |
 | `decoders/jpeg.py` | Готовый JPEG: полнота по `transfer` или маркерам FFD8…FFD9 |
 | `decoders/vc0706_adapter.py` | Адаптер пакета `vc0706`: `*.vc0706` → `DecodedImage` |
 | `core/store.py` | `SessionStore` — единственное состояние сессии, подписка на изменения |
-| `core/analysis.py` | Сводка по снимкам и экспорт в CSV |
+| `core/analysis.py` | Сводка «сколько заснято» и экспорт в CSV с ближайшей ТМИ |
 | `sources/base.py` | Протокол `Source` и `SourceOpenError` |
 | `sources/registry.py` | Реестр источников: имя → фабрика `(uri, *, watch)` |
-| `sources/folder.py` | `FolderSource` — обход папки, выбор декодера по реестру, событие на каждый снимок; при `watch` — опрос раз в 0,5 с (D-020) |
+| `sources/folder.py` | `FolderSource` — обход папки, выбор декодера по реестру, событие на каждый снимок и журнал ТМИ; при `watch` — опрос раз в 0,5 с (D-020) |
 | `app/bridge.py` | `StoreBridge` — события из любого потока → `store.apply` в GUI-потоке → Qt-сигналы |
 | `app/runner.py` | `SourceRunner` — запуск источника в `QThread`, остановка, смена сессии |
 | `app/images.py` | `ImageLoader` — декодирование в `QThreadPool`, LRU-кэш миниатюр и кадров |
@@ -56,10 +57,11 @@ flowchart TD
 | `modes/base.py` | Протокол `ViewMode` и `ModeContext` (что режим получает при создании) |
 | `modes/registry.py` | Реестр режимов |
 | `modes/photo/mode.py` | `PhotoMode` — собирает режим «Фото», следит за выбранным снимком |
-| `modes/photo/model.py` | `PhotoListModel` поверх store и `TargetFilterProxy` (фильтр по цели) |
+| `modes/photo/model.py` | `PhotoListModel` поверх store и `FormatFilterProxy` (один вариант снимка на строку, D-024) |
 | `modes/photo/viewer.py` | `ImageView` — просмотр с зумом колесом, «вписать», 1:1 |
-| `modes/photo/panels.py` | Панель метаданных и панель сводки |
+| `modes/photo/panels.py` | Панель снимка с ТМИ (длинные значения раскрываются) и панель сводки |
 | `modes/photo/chunkbar.py` | Полоса «карта докачки» под кадром: принято, не принято, пропуски |
+| `modes/telemetry/mode.py` | `TelemetryMode` — дерево полей ТМИ и графики pyqtgraph с метками снимков (D-025) |
 | `ui/main_window.py` | Главное окно: меню, вкладки режимов, строка статуса |
 | `cli.py` | Разбор аргументов, логирование, запуск GUI |
 | `vc0706/offsets.py` | Разбор формата OFFSETS: заголовок `VC0706O1`, записи со смещением |

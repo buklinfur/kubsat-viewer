@@ -9,10 +9,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from kubsat_viewer.core.models import DataKind, Photo
+from kubsat_viewer.core.models import DataKind, Photo, TelemetryLog
 
 # Union of everything a source can deliver; grows with new data kinds.
-Item = Photo
+Item = Photo | TelemetryLog
 
 
 @dataclass(frozen=True)

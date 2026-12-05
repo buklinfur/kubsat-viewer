@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 
 from kubsat_viewer import exit_codes
-from kubsat_viewer.core.analysis import transfer_rate
 from kubsat_viewer.core.events import Event, ItemAdded
-from kubsat_viewer.core.models import Photo
+from kubsat_viewer.core.models import Photo, TelemetryLog
+from kubsat_viewer.core.telemetry import Timeline
 from kubsat_viewer.sources.folder import FolderSource
 from tests.vc0706.conftest import make_jpeg
 from tools import simulate_downlink as sim
@@ -39,7 +39,9 @@ def src(tmp_path: Path) -> Path:
 def scan(root: Path) -> dict[str, Photo]:
     events: list[Event] = []
     FolderSource(str(root)).start(events.append)
-    return {e.item.id: e.item for e in events if isinstance(e, ItemAdded)}
+    return {
+        e.item.id: e.item for e in events if isinstance(e, ItemAdded) and isinstance(e.item, Photo)
+    }
 
 
 def test_offsets_with_losses_are_re_requested_to_complete_frames(src: Path, tmp_path: Path) -> None:
@@ -55,11 +57,20 @@ def test_offsets_with_losses_are_re_requested_to_complete_frames(src: Path, tmp_
         transfer = photo.meta.transfer
         assert transfer is not None and not transfer.in_progress and photo.meta.contract == 2
         assert transfer.chunks_sent is not None and transfer.chunks_retried
-        rate = transfer_rate(photo)
+        assert transfer.duration_s
+        rate = photo.received_bytes / transfer.duration_s
         # Useful bytes over all air time, lost requests included: below the link rate.
-        assert rate is not None and 0.5 * 60 < rate < 60
-        assert photo.meta.target is not None and photo.meta.position is not None
+        assert 0.5 * 60 < rate < 60
     assert not list(out.glob("*.tmp"))
+    events: list[Event] = []
+    FolderSource(str(out)).start(events.append)
+    logs = [e.item for e in events if isinstance(e, ItemAdded) and isinstance(e.item, TelemetryLog)]
+    timeline = Timeline(logs)
+    assert timeline.types == ("TMI_11", "TMI_8")
+    for photo in photos.values():
+        when = timeline.photo_time(photo)
+        assert when is not None and when.source == "tmi"
+        assert [n.offset_s for n in timeline.nearest(when.time)] == [0.0, 0.0]
 
 
 def test_retries_at_the_end_also_complete(src: Path, tmp_path: Path) -> None:

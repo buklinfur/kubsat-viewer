@@ -6,8 +6,8 @@ from pathlib import Path
 
 from kubsat_viewer.core.analysis import summarize
 from kubsat_viewer.core.events import Event, ItemAdded
-from kubsat_viewer.core.models import DataKind
 from kubsat_viewer.core.store import SessionStore
+from kubsat_viewer.core.telemetry import Timeline
 from kubsat_viewer.sources.folder import FolderSource
 from tools import make_sample_session as gen
 
@@ -25,8 +25,9 @@ def load(root: Path) -> SessionStore:
 def test_sample_session_covers_contract_cases(tmp_path: Path) -> None:
     assert gen.main([str(tmp_path / "s")]) == 0
     store = load(tmp_path / "s")
-    photos = {p.id: p for p in store.items(DataKind.PHOTO)}
-    assert len(photos) == 14
+    photos = {p.id: p for p in store.photos()}
+    assert len(photos) == 15
+    assert "img_0001.bin" in photos and "img_0001.jpg" in photos
 
     assert photos["img_0003.jpg"].meta.taken_at is None  # no JSON
     assert photos["img_0003.jpg"].warnings == ()
@@ -35,9 +36,9 @@ def test_sample_session_covers_contract_cases(tmp_path: Path) -> None:
     assert not truncated.is_complete and truncated.completeness is not None
     assert 0.45 < truncated.completeness < 0.55
     extra = photos["photos/img_0009.jpg"].meta.extra
-    assert set(extra) == {"sensors.gyro", "radio.rssi", "radio.snr"}
+    assert set(extra) == {"radio.rssi", "radio.snr"}
     bad = photos["photos/img_0010.jpg"]
-    assert any(w.startswith("sensors.wheel_rpm") for w in bad.warnings)
+    assert any(w.startswith("contract:") for w in bad.warnings)
     assert bad.meta.taken_at is not None  # naive time accepted as local
     assert "photos/img_0011.JPEG" in photos
 
@@ -50,17 +51,21 @@ def test_sample_session_covers_contract_cases(tmp_path: Path) -> None:
     assert cut.chunk_map == ((0, len(cut.jpeg or b"")),)
 
     v2 = {p.id for p in photos.values() if p.meta.contract == 2}
-    assert len(v2) == len(gen.V2_LINKS)
+    assert len(v2) == len(gen.V2_LINKS) + 1  # the .bin twin shares img_0001.json
     assert all(p.meta.warnings == () for p in photos.values() if p.id in v2)
     assert cut.meta.transfer is not None and cut.meta.transfer.in_progress
 
-    summary = summarize(store.items(DataKind.PHOTO))
-    assert summary.partial == 2
-    assert summary.transfer.photos == len(gen.V2_LINKS) - 1  # the running one has no end
-    assert summary.transfer.rate is not None and 30 < summary.transfer.rate < 75
-    assert summary.transfer.retry_ratio is not None and 0 < summary.transfer.retry_ratio < 0.2
-    assert summary.with_position == 12
-    assert summary.targets == len(gen.TARGETS)
+    summary = summarize(store.photos())
+    assert (summary.total, summary.partial) == (15, 2)
+
+    timeline = Timeline(store.telemetry_logs())
+    assert timeline.types == ("TMI_11", "TMI_8")
+    sources = {pid: w.source for pid, p in photos.items() if (w := timeline.photo_time(p))}
+    assert sources["img_0000.jpg"] == "tmi" and sources["img_0001.jpg"] == "meta"
+    assert sources["img_0003.jpg"] == sources["img_0005.jpg"] == "file"
+    when = timeline.photo_time(photos["img_0002.jpg"])
+    assert when is not None
+    assert [abs(n.offset_s) <= 5 for n in timeline.nearest(when.time)] == [True, True]
 
 
 def test_generator_is_deterministic(tmp_path: Path) -> None:

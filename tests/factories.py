@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from kubsat_viewer.core.models import Photo, PhotoMeta, Position, SensorData, TransferInfo
+from kubsat_viewer.core.models import Photo, PhotoMeta, TelemetryLog, TransferInfo
+from kubsat_viewer.core.telemetry import EPOCH, parse_log
 from tests.vc0706.conftest import make_jpeg
 
 T0 = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
@@ -15,17 +17,13 @@ def photo(
     item_id: str = "a.jpg",
     *,
     taken_at: datetime | None = None,
-    target: str | None = None,
-    position: Position | None = None,
-    sensors: SensorData | None = None,
+    file_time: datetime | None = None,
     complete: bool = True,
     warnings: tuple[str, ...] = (),
     transfer: TransferInfo | None = None,
     chunk_map: tuple[tuple[int, int], ...] = (),
 ) -> Photo:
-    meta = PhotoMeta(
-        taken_at=taken_at, target=target, position=position, sensors=sensors, transfer=transfer
-    )
+    meta = PhotoMeta(taken_at=taken_at, transfer=transfer)
     return Photo(
         id=item_id,
         path=Path(item_id),
@@ -34,7 +32,19 @@ def photo(
         is_complete=complete,
         warnings=warnings,
         chunk_map=chunk_map,
+        file_time=file_time,
     )
+
+
+def tmi_line(time: datetime, kind: str = "TMI_8", **data: object) -> str:
+    """One telemetry log line as the ground station writes it."""
+    stamp = int((time - EPOCH).total_seconds())
+    return json.dumps({"timestamp": stamp, "type": kind, "data": data})
+
+
+def telemetry_log(*lines: str, item_id: str = "telemetry.jsonl") -> TelemetryLog:
+    records, warnings = parse_log("\n".join(lines).encode() + b"\n")
+    return TelemetryLog(id=item_id, path=Path(item_id), records=records, warnings=warnings)
 
 
 def write_stand_folder(root: Path) -> Path:

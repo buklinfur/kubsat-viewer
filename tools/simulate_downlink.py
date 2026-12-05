@@ -7,8 +7,9 @@ Usage:
 
 SRC is a JPEG file or a folder of them (taken in name order, round and round). For every
 photo the simulator acts like the receiving program of RADIO_CONTRACT.md: it writes
-``NNNN.json`` (contract 2: telemetry as in the demo generator, ``bytes_expected``,
-``started_at``), then appends the chunks to ``NNNN.vc0706`` at ``--rate`` bytes per second.
+``NNNN.json`` (contract 2: ``bytes_expected``, ``started_at``) and appends a TMI_8, a
+TMI_11 and a ``PHOTO`` record to ``telemetry.jsonl`` (shaped as in the demo generator),
+then appends the chunks to ``NNNN.vc0706`` at ``--rate`` bytes per second.
 Each request is lost with probability ``--loss``; OFFSETS re-requests a lost chunk after
 ``--retry-after`` further requests (0: after the whole frame), RAW leaves the hole. Finally
 the JSON gets ``finished_at`` and the request counters.
@@ -44,11 +45,11 @@ from pathlib import Path
 
 if __package__ in (None, ""):
     # Run as "python tools/simulate_downlink.py": only tools/ is on sys.path, but the shared
-    # telemetry lives in the "tools" package next to the installed kubsat_viewer.
+    # telemetry generator lives in the "tools" package next to the installed kubsat_viewer.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from kubsat_viewer import exit_codes  # noqa: E402
-from tools.make_sample_session import telemetry  # noqa: E402
+from tools.make_sample_session import TELEMETRY_FILE, tmi_8, tmi_11, tmi_line  # noqa: E402
 from vc0706 import MAGIC  # noqa: E402
 from vc0706.testing import Exchange, offsets_record, plan_exchanges, raw_exchange  # noqa: E402
 
@@ -56,7 +57,6 @@ log = logging.getLogger("simulate_downlink")
 
 JPEG_SIGNATURE = b"\xff\xd8\xff"
 JPEG_EOI = b"\xff\xd9"
-TELEMETRY_PERIOD = 20  # photos per pass along the demo orbit arc
 REPLACE_ATTEMPTS = 20
 REPLACE_PAUSE = 0.05  # seconds; real time, the viewer may hold the old JSON open
 
@@ -131,6 +131,18 @@ def write_json(path: Path, data: dict[str, object], sleep: Sleep = time.sleep) -
     os.replace(tmp, path)
 
 
+def append_telemetry(out_dir: Path, time: datetime, photo_name: str) -> None:
+    """The ground station's log at the moment of the shot: telemetry and the photo link."""
+    t = time.timestamp()
+    lines = [
+        tmi_line(time, "TMI_8", tmi_8(t)),
+        tmi_line(time, "TMI_11", tmi_11(t)),
+        tmi_line(time, "PHOTO", {"name": photo_name}),
+    ]
+    with (out_dir / TELEMETRY_FILE).open("a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
 def _encode(fmt: str, exchange: Exchange) -> bytes:
     if fmt == "offsets":
         return offsets_record(exchange.offset, exchange.data)
@@ -145,11 +157,11 @@ def send_photo(
     meta: dict[str, object] = {
         "contract": 2,
         "taken_at": clock.now().isoformat(),
-        **telemetry(index % TELEMETRY_PERIOD, TELEMETRY_PERIOD),
         "transfer": {"bytes_expected": len(jpeg), "started_at": clock.now().isoformat()},
     }
     json_path = out_dir / f"{name}.json"
     write_json(json_path, meta, sleep)
+    append_telemetry(out_dir, clock.now(), f"{name}.vc0706")
     plan = plan_exchanges(
         jpeg,
         chunk=options.chunk,

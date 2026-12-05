@@ -33,7 +33,7 @@ def test_signals_mirror_store_changes(qtbot: QtBot) -> None:
         emit(ItemAdded(photo("a.jpg")))
     assert added.args is not None and added.args[0].id == "a.jpg"
     with qtbot.waitSignal(bridge.item_updated):
-        emit(ItemAdded(photo("a.jpg", target="x")))  # normalized to an update
+        emit(ItemAdded(photo("a.jpg", warnings=("x",))))  # normalized to an update
     with qtbot.waitSignal(bridge.item_removed) as removed:
         emit(ItemRemoved(DataKind.PHOTO, "a.jpg"))
     assert removed.args == [DataKind.PHOTO, "a.jpg"]

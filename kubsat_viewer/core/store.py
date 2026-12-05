@@ -6,8 +6,8 @@ Invariants:
 - Listeners receive the *normalized* event: adding an existing id is reported as
   ``ItemUpdated``, updating an unknown id as ``ItemAdded``, removing an unknown id is
   silently ignored. So listeners can trust the event to match the store.
-- ``items(kind)`` is ordered by ``taken_at`` (missing last), then by id with
-  numbers compared as numbers (photo_2 before photo_10).
+- ``items(kind)`` is ordered by the photo's ``taken_at`` (missing last, logs have none),
+  then by id with numbers compared as numbers (photo_2 before photo_10).
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from kubsat_viewer.core.events import Event, Item, ItemAdded, ItemRemoved, ItemUpdated, SourceError
-from kubsat_viewer.core.models import DataKind
+from kubsat_viewer.core.models import DataKind, Photo, TelemetryLog
 
 log = logging.getLogger(__name__)
 
@@ -32,8 +32,19 @@ def natural_key(text: str) -> tuple[str | int, ...]:
     return tuple(int(part) if i % 2 else part for i, part in enumerate(_DIGITS.split(text)))
 
 
+def variant_key(item_id: str) -> str:
+    """Files that differ only in extension (photo_2.jpg, photo_2.bin) share this key (D-024)."""
+    stem, dot, suffix = item_id.rpartition(".")
+    return (stem if dot and "/" not in suffix else item_id).lower()
+
+
+def suffix_of(item_id: str) -> str:
+    """Lower-case extension with the dot, ``""`` if none."""
+    return item_id[len(variant_key(item_id)) :].lower()
+
+
 def sort_key(item: Item) -> tuple[bool, float, tuple[str | int, ...]]:
-    taken: datetime | None = item.meta.taken_at
+    taken: datetime | None = item.meta.taken_at if isinstance(item, Photo) else None
     return (taken is None, taken.timestamp() if taken is not None else 0.0, natural_key(item.id))
 
 
@@ -56,6 +67,12 @@ class SessionStore:
             cached = sorted(self._items.get(kind, {}).values(), key=sort_key)
             self._sorted[kind] = cached
         return list(cached)
+
+    def photos(self) -> list[Photo]:
+        return [item for item in self.items(DataKind.PHOTO) if isinstance(item, Photo)]
+
+    def telemetry_logs(self) -> list[TelemetryLog]:
+        return [i for i in self.items(DataKind.TELEMETRY) if isinstance(i, TelemetryLog)]
 
     def count(self, kind: DataKind) -> int:
         return len(self._items.get(kind, {}))

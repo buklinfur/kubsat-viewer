@@ -1,14 +1,16 @@
 """PhotoMode: assembles the photo list, viewer, metadata and summary panels.
 
 Invariants: the selected photo is tracked by id only and always re-read from the store;
-the summary is recomputed from the store (debounced) after every change. An update of the
+the summary, the list of formats and the telemetry timeline are recomputed from the store
+(debounced) after every change. Switching the format keeps the selected photo, showing
+its file in the new format when there is one. An update of the
 selected photo (a frame still being received) refreshes its panels and image in place: the
 old image stays until the new one is decoded, zoom and selection are kept.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QItemSelection, QModelIndex, QSize, Qt, QTimer
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, QSize, Qt, QTimer
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -25,14 +27,14 @@ from PySide6.QtWidgets import (
 from kubsat_viewer.app.export import export_summary_dialog
 from kubsat_viewer.app.images import FULL, THUMB_SIZE
 from kubsat_viewer.core.analysis import summarize
-from kubsat_viewer.core.models import DataKind, Photo
+from kubsat_viewer.core.models import DataKind, Photo, TelemetryLog
+from kubsat_viewer.core.telemetry import Timeline
 from kubsat_viewer.modes.base import ModeContext
 from kubsat_viewer.modes.photo.chunkbar import ChunkMapBar
-from kubsat_viewer.modes.photo.model import IdRole, PhotoListModel, TargetFilterProxy
+from kubsat_viewer.core.store import suffix_of, variant_key
+from kubsat_viewer.modes.photo.model import FormatFilterProxy, IdRole, PhotoListModel
 from kubsat_viewer.modes.photo.panels import MetaPanel, SummaryPanel
 from kubsat_viewer.modes.photo.viewer import ImageView
-
-ALL_TARGETS = "Все цели"
 
 
 class PhotoMode:
@@ -41,13 +43,16 @@ class PhotoMode:
     def __init__(self, context: ModeContext) -> None:
         self._ctx = context
         self._current_id: str | None = None
+        self.timeline = Timeline(())
+        self._logs: list[TelemetryLog] = []  # what the timeline was built from
         self.model = PhotoListModel(context.store, context.bridge, context.images)
-        self.proxy = TargetFilterProxy()
+        self.proxy = FormatFilterProxy()
         self.proxy.setSourceModel(self.model)
 
-        self.target_combo = QComboBox()
-        self.target_combo.addItem(ALL_TARGETS)
-        self.target_combo.currentIndexChanged.connect(self._on_target_chosen)
+        self.format_combo = QComboBox()
+        self.format_combo.setToolTip("Один снимок в нескольких файлах: какой показывать")
+        self.format_combo.currentTextChanged.connect(self._on_format_chosen)
+        self.format_label = QLabel("Формат:")
 
         self.list_view = QListView()
         self.list_view.setModel(self.proxy)
@@ -72,8 +77,8 @@ class PhotoMode:
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
         filter_row = QHBoxLayout()
-        filter_row.addWidget(QLabel("Цель:"))
-        filter_row.addWidget(self.target_combo, 1)
+        filter_row.addWidget(self.format_label)
+        filter_row.addWidget(self.format_combo, 1)
         left_layout.addLayout(filter_row)
         left_layout.addWidget(self.list_view)
         left_layout.addWidget(self.follow_new)
@@ -96,7 +101,7 @@ class PhotoMode:
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 0)
-        splitter.setSizes([280, 640, 320])
+        splitter.setSizes([260, 600, 440])  # telemetry needs room for its values
 
         self._widget = QWidget()
         layout = QVBoxLayout(self._widget)
@@ -112,7 +117,7 @@ class PhotoMode:
         bridge = context.bridge
         bridge.item_added.connect(self._on_item_added)
         bridge.item_updated.connect(self._on_item_changed)
-        bridge.item_removed.connect(lambda _kind, item_id: self._on_item_gone(item_id))
+        bridge.item_removed.connect(self._on_item_removed)
         bridge.cleared.connect(lambda: self._on_item_gone(None))
         context.images.ready.connect(self._on_image_ready)
         context.images.failed.connect(self._on_image_failed)
@@ -127,7 +132,8 @@ class PhotoMode:
     def current_photo(self) -> Photo | None:
         if self._current_id is None:
             return None
-        return self._ctx.store.get(DataKind.PHOTO, self._current_id)
+        photo = self._ctx.store.get(DataKind.PHOTO, self._current_id)
+        return photo if isinstance(photo, Photo) else None
 
     def select(self, item_id: str) -> bool:
         """Select a photo by id in the list; returns False if it is not visible."""
@@ -137,31 +143,59 @@ class PhotoMode:
         index = self.proxy.mapFromSource(self.model.index(row))
         if not index.isValid():
             return False
-        self.list_view.setCurrentIndex(index)
+        # Also re-selects the current row: a filter change may have deselected it.
+        flags = QItemSelectionModel.SelectionFlag.ClearAndSelect
+        self.list_view.selectionModel().setCurrentIndex(index, flags)
         return True
 
     def refresh_summary(self) -> None:
-        photos = self._ctx.store.items(DataKind.PHOTO)
+        photos = self._ctx.store.photos()
         self.summary_panel.show_summary(summarize(photos))
-        targets = sorted({p.meta.target for p in photos if p.meta.target is not None})
-        current = [self.target_combo.itemText(i) for i in range(1, self.target_combo.count())]
-        if targets != current:
-            chosen = self.proxy.target
-            self.target_combo.blockSignals(True)
-            self.target_combo.clear()
-            self.target_combo.addItem(ALL_TARGETS)
-            self.target_combo.addItems(targets)
-            self.target_combo.setCurrentIndex(targets.index(chosen) + 1 if chosen in targets else 0)
-            self.target_combo.blockSignals(False)
-            self.proxy.set_target(chosen if chosen in targets else None)
+        logs = self._ctx.store.telemetry_logs()
+        if len(logs) != len(self._logs) or any(a is not b for a, b in zip(logs, self._logs)):
+            self._logs = logs
+            self.timeline = Timeline(logs)
+            self.model.set_timeline(self.timeline)
+            self._show_panels()
+        formats = sorted({suffix_of(p.id) for p in photos})
+        current = [self.format_combo.itemText(i) for i in range(self.format_combo.count())]
+        if formats != current:
+            chosen = self.proxy.format
+            self.format_combo.blockSignals(True)
+            self.format_combo.clear()
+            self.format_combo.addItems(formats)
+            if chosen in formats:
+                self.format_combo.setCurrentText(chosen)
+            elif ".jpg" in formats:
+                self.format_combo.setCurrentText(".jpg")
+            self.format_combo.blockSignals(False)
+        multiple = len(formats) > 1
+        self.format_combo.setVisible(multiple)
+        self.format_label.setVisible(multiple)
+        self._filter(self.format_combo.currentText(), self._current_id)
 
     # --- reactions -----------------------------------------------------------------------
 
-    def _on_target_chosen(self, index: int) -> None:
-        self.proxy.set_target(None if index <= 0 else self.target_combo.itemText(index))
+    def _on_format_chosen(self, fmt: str) -> None:
+        current = self._current_id
+        if current is not None:
+            key = variant_key(current)
+            same = [p.id for p in self._ctx.store.photos() if variant_key(p.id) == key]
+            current = next((i for i in same if suffix_of(i) == fmt), current)
+        self._filter(fmt, current)
 
-    def _on_selection(self, selected: QItemSelection, _deselected: QItemSelection) -> None:
-        indexes = selected.indexes()
+    def _filter(self, fmt: str, keep: str | None) -> None:
+        """Apply the format filter, then select ``keep`` again: a filter change drops the
+        selection even of rows that stay visible."""
+        self.proxy.update([p.id for p in self._ctx.store.photos()], fmt or None)
+        if keep is not None and not self.select(keep) and self._current_id is not None:
+            self._current_id = None
+            self._show_current()
+
+    def _on_selection(self, _selected: QItemSelection, _deselected: QItemSelection) -> None:
+        # The resulting selection, not the delta: a filter change re-maps the selection with
+        # a signal whose "selected" part is empty although the row stays selected.
+        indexes = self.list_view.selectionModel().selectedIndexes()
         index: QModelIndex | None = indexes[0] if indexes else None
         new_id = index.data(IdRole) if index is not None else None
         if new_id != self._current_id:
@@ -171,7 +205,7 @@ class PhotoMode:
     def _show_current(self, *, keep_image: bool = False) -> None:
         """Show the selected photo; ``keep_image`` leaves the current image until a new one."""
         photo = self.current_photo
-        self.meta_panel.show_photo(photo)
+        self._show_panels()
         self.chunk_bar.show_photo(photo)
         if photo is None:
             self.viewer.show_message(
@@ -188,6 +222,9 @@ class PhotoMode:
             self._show_failure(photo, failure)
         elif not (keep_image and self.viewer.has_image):
             self.viewer.show_message("Загрузка…")
+
+    def _show_panels(self) -> None:
+        self.meta_panel.show_photo(self.current_photo, self.timeline)
 
     def _show_failure(self, photo: Photo, message: str) -> None:
         if photo.is_complete:
@@ -208,6 +245,12 @@ class PhotoMode:
         self._refresh_timer.start()
         if isinstance(item, Photo) and item.id == self._current_id:
             self._show_current(keep_image=True)
+
+    def _on_item_removed(self, kind: DataKind, item_id: str) -> None:
+        if kind is DataKind.PHOTO:
+            self._on_item_gone(item_id)
+        else:
+            self._refresh_timer.start()
 
     def _on_item_gone(self, item_id: str | None) -> None:
         self._refresh_timer.start()

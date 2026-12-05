@@ -13,14 +13,13 @@ from PySide6.QtWidgets import QFileDialog
 from pytestqt.qtbot import QtBot
 
 from kubsat_viewer.app.images import FULL
-from kubsat_viewer.core.analysis import TransferTotals
 from kubsat_viewer.core.events import ItemAdded, ItemUpdated
 from kubsat_viewer.core.models import DataKind, Photo, TransferInfo
 from kubsat_viewer.sources import folder as folder_module
 from kubsat_viewer.modes.photo import PhotoMode
 from kubsat_viewer.modes.photo.model import IdRole, status_text
 from kubsat_viewer.modes.photo.viewer import MAX_FIT_ZOOM, ImageView
-from kubsat_viewer.modes.photo.panels import format_duration, format_transfer_totals
+from kubsat_viewer.modes.photo.panels import format_duration, format_offset
 from kubsat_viewer.ui.main_window import MainWindow
 from tests.factories import T0, write_stand_folder
 from tests.factories import photo as make_photo
@@ -53,13 +52,10 @@ def test_window_opens_with_photo_tab(window: MainWindow) -> None:
 
 def test_sample_session_loads(qtbot: QtBot, window: MainWindow, sample_session: Path) -> None:
     mode = load(qtbot, window, sample_session)
-    assert mode.model.rowCount() == 14
-    qtbot.waitUntil(lambda: "Снимков: 14" in mode.summary_panel.label.text())
+    assert mode.model.rowCount() == 15
+    qtbot.waitUntil(lambda: "Снимков: 15" in mode.summary_panel.label.text())
     assert "частичных: 2" in mode.summary_panel.label.text()
-    assert mode.summary_panel.table.rowCount() == 4
-    transfer = mode.summary_panel.transfer_label.text()
-    assert transfer.startswith("Передача: 5 сн. · ") and " Б/с · повторов " in transfer
-    qtbot.waitUntil(lambda: window.count_label.text() == "Снимков: 14")
+    qtbot.waitUntil(lambda: window.count_label.text() == "Снимков: 15")
     assert "готово" in window.source_label.text()
     assert window.settings.last_folder == sample_session
 
@@ -69,16 +65,29 @@ def test_selecting_photo_shows_metadata_and_image(
 ) -> None:
     mode = load(qtbot, window, sample_session)
     assert mode.select("photos/img_0009.jpg")
+    qtbot.waitUntil(lambda: "TMI_8" in mode.meta_panel.rows())
     rows = mode.meta_panel.rows()
-    assert rows["Снимок"]["Цель"] == "nebula_2"
-    assert rows["Позиция"]["Широта"] != "—"
+    assert list(rows) == ["Снимок", "TMI_11", "TMI_8", "Дополнительно"]
+    assert rows["Снимок"]["Время"].endswith("(из JSON снимка)")
+    assert list(rows["TMI_8"]) == [  # exactly the fields of the record, in file order
+        "sun_vector",
+        "dsg_sun_vector",
+        "gyro",
+        "dsg_gyro",
+        "mag",
+        "dsg_mag",
+        "crc16",
+    ]
+    assert rows["TMI_8"]["mag"] == "[0, 0, 0]"
     assert rows["Дополнительно"]["radio.rssi"] == "-97"
     qtbot.waitUntil(lambda: mode.viewer.has_image, timeout=5000)
+    tmi_8 = mode.meta_panel.tree.topLevelItem(2)
+    assert tmi_8 is not None and "снимка" in tmi_8.text(1)
 
-    assert mode.select("img_0001.jpg")  # contract v2
-    transfer = mode.meta_panel.rows()["Передача"]
-    assert transfer["Скорость, Б/с"] != "—" and transfer["Доля повторов"].endswith("%")
-    assert transfer["Длительность"].endswith(" с")
+    assert mode.select("img_0002.jpg")
+    assert mode.meta_panel.rows()["Снимок"]["Время"].endswith("(по записи PHOTO в ТМИ)")
+    assert mode.select("img_0003.jpg")  # no JSON, no PHOTO record
+    assert mode.meta_panel.rows()["Снимок"]["Время"].startswith("≈ ")
 
     assert mode.select("img_0005.jpg")  # broken JSON
     assert mode.meta_panel.rows()["Предупреждения"]["1"].startswith("metadata ignored")
@@ -107,13 +116,27 @@ def test_vc0706_frames_show_image_and_transfer_map(
     qtbot.waitUntil(lambda: window.images.cached("photos/img_0013.vc0706", FULL) is not None)
 
 
-def test_target_filter(qtbot: QtBot, window: MainWindow, sample_session: Path) -> None:
+def test_format_switch_shows_the_other_file_of_the_same_photo(
+    qtbot: QtBot, window: MainWindow, sample_session: Path
+) -> None:
     mode = load(qtbot, window, sample_session)
-    qtbot.waitUntil(lambda: mode.target_combo.count() == 5)
-    mode.target_combo.setCurrentText("nebula_1")
-    assert mode.proxy.rowCount() == 4  # 0, 4, 8, 12
-    mode.target_combo.setCurrentIndex(0)
-    assert mode.proxy.rowCount() == 14
+    window.show()
+    qtbot.waitUntil(lambda: mode.format_combo.currentText() == ".jpg")
+    assert mode.format_combo.isVisible()
+    assert mode.proxy.rowCount() == 14  # img_0001.bin hidden behind img_0001.jpg
+    assert mode.select("img_0001.jpg")
+    mode.format_combo.setCurrentText(".bin")
+    assert mode.current_photo is not None and mode.current_photo.id == "img_0001.bin"
+    assert mode.proxy.rowCount() == 14  # the others have no .bin: they stay
+    mode.format_combo.setCurrentText(".jpg")
+    assert mode.current_photo is not None and mode.current_photo.id == "img_0001.jpg"
+
+
+def test_one_format_hides_the_switch(qtbot: QtBot, window: MainWindow, tmp_path: Path) -> None:
+    (tmp_path / "a.jpg").write_bytes(make_jpeg(1))
+    mode = load(qtbot, window, tmp_path)
+    window.show()
+    assert not mode.format_combo.isVisible() and mode.proxy.rowCount() == 1
 
 
 def test_export_csv(
@@ -130,16 +153,16 @@ def test_export_csv(
     )
     assert window.export_summary() == out
     with out.open(encoding="utf-8-sig", newline="") as fh:
-        assert len(list(csv.DictReader(fh))) == 14
+        rows = list(csv.DictReader(fh))
+    assert len(rows) == 15 and rows[0]["TMI_8_data"].startswith('{"sun_vector"')
 
 
-def test_transfer_totals_line() -> None:
-    assert format_transfer_totals(TransferTotals(0, 0, 0.0, None, None)) == (
-        "Передача: нет данных о времени"
-    )
-    line = format_transfer_totals(TransferTotals(3, 61440, 1024.0, 60.0, 0.065))
-    assert line == "Передача: 3 сн. · 61 440 байт за 17 мин 4 с · 60 Б/с · повторов 6%"
-    assert format_duration(3725) == "1 ч 2 мин 5 с" and format_duration(9.4) == "9 с"
+def test_offset_words() -> None:
+    assert format_duration(3725) == "1 ч 2 мин" and format_duration(9.4) == "9 с"
+    assert format_duration(90061) == "1 д 1 ч"
+    assert format_offset(0.3) == "в момент снимка"
+    assert format_offset(-65) == "на 1 мин 5 с раньше снимка"
+    assert format_offset(7200) == "на 2 ч 0 мин позже снимка"
 
 
 def test_watched_photo_grows_in_the_window(
@@ -207,9 +230,9 @@ def test_update_that_moves_a_row_keeps_the_selection(qtbot: QtBot, window: MainW
     mode = photo_mode(window)
     qtbot.waitUntil(lambda: mode.model.rowCount() == 2)
     assert mode.select("a.jpg") and mode.model.row_of("a.jpg") == 0
-    emit(ItemUpdated(make_photo("a.jpg", taken_at=late + timedelta(hours=1), target="moon")))
+    emit(ItemUpdated(make_photo("a.jpg", taken_at=late + timedelta(hours=1), warnings=("moon",))))
     qtbot.waitUntil(lambda: mode.model.row_of("a.jpg") == 1)
-    assert mode.current_photo is not None and mode.current_photo.meta.target == "moon"
+    assert mode.current_photo is not None and mode.current_photo.warnings == ("moon",)
     assert mode.list_view.currentIndex().data(IdRole) == "a.jpg"
 
 
@@ -235,7 +258,7 @@ def test_stand_folder_shows_every_file(qtbot: QtBot, window: MainWindow, tmp_pat
         "photo_6.bin",
         "photo_10.jpg",
     ]
-    status = {p.id: status_text(p) for p in window.store.items(DataKind.PHOTO)}
+    status = {p.id: status_text(p) for p in window.store.photos()}
     assert status["photo_3.jpg"] == "полный"
     assert status["photo_5.bin"].startswith("частичный · 4,0 КБ")
     assert status["photo_4.bin"].startswith("без данных · 256 Б")
@@ -259,3 +282,36 @@ def test_small_frame_is_enlarged_at_most_four_times(qtbot: QtBot) -> None:
     view.show()
     view.set_image(QImage(160, 120, QImage.Format.Format_RGB888))
     assert view.is_fit and view.zoom == MAX_FIT_ZOOM
+
+
+def test_long_telemetry_values_open_as_subtrees(
+    qtbot: QtBot, window: MainWindow, sample_session: Path
+) -> None:
+    mode = load(qtbot, window, sample_session)
+    assert mode.select("img_0002.jpg")
+    qtbot.waitUntil(lambda: "TMI_8" in mode.meta_panel.rows())
+    tree = mode.meta_panel.tree
+    tmi_8 = next(
+        item
+        for i in range(tree.topLevelItemCount())
+        if (item := tree.topLevelItem(i)) is not None and item.text(0) == "TMI_8"
+    )
+    fields = {tmi_8.child(j).text(0): tmi_8.child(j) for j in range(tmi_8.childCount())}
+    gyro, dsg = fields["gyro"], fields["dsg_sun_vector"]
+    assert gyro.childCount() == 0  # short: one line
+    assert dsg.text(1).startswith("[6 эл.]") and dsg.childCount() == 6
+    assert dsg.child(5).text(0) == "[5]" and dsg.child(5).text(1).startswith("[0.")
+    assert not dsg.isExpanded()
+
+    dsg.setExpanded(True)
+    tmi_8.setExpanded(False)
+    assert mode.select("img_0004.jpg")  # another photo: what was opened stays open
+    tops = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+    tmi_8 = next(t for t in tops if t is not None and t.text(0) == "TMI_8")
+    assert not tmi_8.isExpanded()
+    dsg = next(
+        tmi_8.child(j)
+        for j in range(tmi_8.childCount())
+        if tmi_8.child(j).text(0) == "dsg_sun_vector"
+    )
+    assert dsg.isExpanded()

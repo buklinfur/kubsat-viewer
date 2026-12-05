@@ -33,8 +33,8 @@ def test_get_unknown_returns_none() -> None:
 def test_add_of_existing_id_is_normalized_to_update() -> None:
     store = SessionStore()
     events = recording(store)
-    store.apply(ItemAdded(photo("a.jpg", target="old")))
-    new = photo("a.jpg", target="new")
+    store.apply(ItemAdded(photo("a.jpg", warnings=("old",))))
+    new = photo("a.jpg", warnings=("new",))
     store.apply(ItemAdded(new))
     assert events[-1] == ItemUpdated(new)
     assert store.get(DataKind.PHOTO, "a.jpg") is new
