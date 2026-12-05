@@ -109,6 +109,22 @@ uv run pytest
 | `samples/` | сгенерированные данные (не в git) |
 | `.github/workflows/ci.yml` | CI: три ОС × Python 3.11, 3.12 |
 
+## Сборка exe и установщика (Windows)
+
+PyInstaller и Inno Setup в зависимости проекта не входят (D-022). Inno Setup ставится один раз:
+`winget install JRSoftware.InnoSetup --scope user`.
+
+```
+uv run --with pyinstaller pyinstaller --noconfirm --windowed --name kubsat-viewer --specpath build --workpath build --distpath dist kubsat_viewer/__main__.py
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer\kubsat-viewer.iss
+```
+
+Результат: `dist\kubsat-viewer\kubsat-viewer.exe` (папка целиком) и
+`dist\installer\kubsat-viewer-<версия>-setup.exe`. Установщик по умолчанию ставит для текущего
+пользователя без прав администратора; ярлык в «Пуске», на рабочем столе — по галочке.
+Окно без консоли, лог — в `%LOCALAPPDATA%\kubsat-viewer\Logs`. Версию в `/DAppVersion`
+держите равной `version` из `pyproject.toml`.
+
 ## Известные проблемы на Windows
 
 - Если Smart App Control (политика управления приложениями) блокирует `black.exe`,
