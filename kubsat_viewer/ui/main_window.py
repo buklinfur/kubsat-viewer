@@ -16,6 +16,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import QFileDialog, QLabel, QMainWindow, QMessageBox, QTabWidget, QWidget
 
+from kubsat_viewer import __version__
 from kubsat_viewer.app.bridge import StoreBridge
 from kubsat_viewer.app.export import export_summary_dialog
 from kubsat_viewer.app.images import ImageLoader
@@ -99,8 +100,21 @@ class MainWindow(QMainWindow):
         menu.addAction(self.export_action)
         menu.addSeparator()
         menu.addAction(quit_action)
+        about_action = QAction("&О программе", self)
+        about_action.triggered.connect(self.show_about)
+        self.menuBar().addMenu("&Справка").addAction(about_action)
 
     # --- actions -------------------------------------------------------------------------
+
+    def about_text(self) -> str:
+        return (
+            f"<b>{APP_TITLE} {__version__}</b><br>"
+            "Просмотр данных со стенда кубсата: снимки камеры и ТМИ.<br>"
+            "Хакатон ДПО «Кадры для космоса», НГУ."
+        )
+
+    def show_about(self) -> None:
+        QMessageBox.about(self, f"О программе {APP_TITLE}", self.about_text())
 
     def open_path(self, path: Path, source: str = "folder", watch: bool | None = None) -> None:
         """Open a session. Raises ``KeyError`` or ``SourceOpenError``; the old session stays.

@@ -6,10 +6,11 @@
 ; only what was installed, never the user's session folders or logs.
 ;
 ; Build (from the repository root, after the onedir build):
-;   iscc /DAppVersion=0.1.0 installer\kubsat-viewer.iss
+;   uv run python tools/build_windows.py
+; which passes /DAppVersion from kubsat_viewer.__version__ (D-028); no default here on purpose.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error AppVersion is not set: build with tools/build_windows.py
 #endif
 #define AppName "kubsat-viewer"
 #define AppExe "kubsat-viewer.exe"

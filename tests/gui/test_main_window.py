@@ -12,6 +12,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QFileDialog
 from pytestqt.qtbot import QtBot
 
+from kubsat_viewer import __version__
 from kubsat_viewer.app.images import FULL
 from kubsat_viewer.core.events import ItemAdded, ItemUpdated
 from kubsat_viewer.core.models import DataKind, Photo, TransferInfo
@@ -48,6 +49,10 @@ def test_window_opens_with_photo_tab(window: MainWindow) -> None:
     assert window.tabs.tabText(0) == "Фото"
     assert window.source_label.text() == "Нет открытой сессии"
     assert not window.export_action.isEnabled()
+
+
+def test_about_shows_the_package_version(window: MainWindow) -> None:
+    assert __version__ in window.about_text()
 
 
 def test_sample_session_loads(qtbot: QtBot, window: MainWindow, sample_session: Path) -> None:

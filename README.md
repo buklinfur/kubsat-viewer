@@ -120,6 +120,8 @@ uv run pytest
 | `docs/` | архитектура, контракт данных, решения, план |
 | `samples/` | сгенерированные данные (не в git) |
 | `.github/workflows/ci.yml` | CI: три ОС × Python 3.11, 3.12 |
+| `.github/workflows/release.yml` | релиз по тегу `vX.Y.Z`: exe и установщик в GitHub Release |
+| `tools/build_windows.py` | сборка exe и установщика с версией из пакета |
 
 ## Сборка exe и установщика (Windows)
 
@@ -127,17 +129,27 @@ PyInstaller и Inno Setup в зависимости проекта не вход
 `winget install JRSoftware.InnoSetup --scope user`.
 
 ```
-uv run --with pyinstaller pyinstaller --noconfirm --windowed --name kubsat-viewer --icon "$PWD\kubsat_viewer\resources\icon.ico" --add-data "$PWD\kubsat_viewer\resources:kubsat_viewer\resources" --specpath build --workpath build --distpath dist kubsat_viewer/__main__.py
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer\kubsat-viewer.iss
+uv run python tools/build_windows.py
 ```
 
-Результат: `dist\kubsat-viewer\kubsat-viewer.exe` (папка целиком) и
+Результат: `dist\kubsat-viewer\kubsat-viewer.exe` (папка целиком),
+`dist\onefile\kubsat-viewer-<версия>-portable.exe` (один файл, без установки) и
 `dist\installer\kubsat-viewer-<версия>-setup.exe`. Установщик по умолчанию ставит для текущего
 пользователя без прав администратора; ярлык в «Пуске», на рабочем столе - по галочке.
-Иконка (`kubsat_viewer/resources/`, исходник `icon.svg`) вшивается в exe и установщик; пути в
-`--icon` и `--add-data` абсолютные, потому что относительные PyInstaller считает от `--specpath`.
-Окно без консоли, лог - в `%LOCALAPPDATA%\kubsat-viewer\Logs`. Версию в `/DAppVersion`
-держите равной `version` из `pyproject.toml`.
+Иконка (`kubsat_viewer/resources/`, исходник `icon.svg`) вшивается в exe и установщик.
+Окно без консоли, лог - в `%LOCALAPPDATA%\kubsat-viewer\Logs`.
+
+## Версии и релизы
+
+Версия задаётся в одном месте - `__version__` в `kubsat_viewer/__init__.py` (D-028). Оттуда её
+берут `pyproject.toml`, окно «Справка → О программе», `--version`, имя и свойства установщика.
+Выпуск версии:
+
+1. Поднять `__version__`, закоммитить в `main`.
+2. `git tag v<версия>` и `git push origin v<версия>`.
+3. Workflow `.github/workflows/release.yml` на Windows проверит, что тег совпадает с версией,
+   прогонит тесты, соберёт exe и установщик (Inno Setup ставится через choco) и выложит
+   `-setup.exe` и `-portable.exe` в GitHub Release.
 
 ## Известные проблемы на Windows
 

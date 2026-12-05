@@ -1,0 +1,55 @@
+name: Release
+
+# A tag vX.Y.Z builds the Windows exe and installer and publishes them as a GitHub Release.
+# The tag must equal kubsat_viewer.__version__ (D-028).
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows build
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install
+        run: uv sync --extra dev
+
+      - name: Tag matches the version
+        id: version
+        run: |
+          $version = uv run python -c "import kubsat_viewer; print(kubsat_viewer.__version__)"
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            Write-Error "tag ${{ github.ref_name }} does not match __version__ $version"
+            exit 1
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: pytest
+        run: uv run pytest
+
+      - name: Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build exe and installer
+        run: uv run python tools/build_windows.py
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: >
+          gh release create "${{ github.ref_name }}"
+          "dist/installer/kubsat-viewer-$env:VERSION-setup.exe"
+          "dist/onefile/kubsat-viewer-$env:VERSION-portable.exe"
+          --title "kubsat-viewer $env:VERSION" --generate-notes
