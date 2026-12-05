@@ -289,7 +289,7 @@ class TelemetryMode:
             for kind in self.timeline.types
             for r in self.timeline.of_type(kind)
         )
-        text = f"{_local(rng[0])} – {_local(rng[1])} · записей ТМИ: {records}"
+        text = f"{_local(rng[0])} - {_local(rng[1])} · записей ТМИ: {records}"
         if not self.whole.isChecked() and records == 0:
             text += " · в период снимков ТМИ нет, включите «Вся запись»"
         elif not self.checked():

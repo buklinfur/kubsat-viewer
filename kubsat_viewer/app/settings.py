@@ -1,6 +1,6 @@
 """User settings persisted between runs via ``QSettings``.
 
-Invariants: reading never fails — a missing, stale or wrong-typed value reads as ``None``.
+Invariants: reading never fails - a missing, stale or wrong-typed value reads as ``None``.
 """
 
 from __future__ import annotations

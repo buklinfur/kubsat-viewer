@@ -57,7 +57,7 @@ def status_text(photo: Photo) -> str:
 def time_text(when: PhotoTime | None, fmt: str = "%H:%M:%S") -> str:
     """Local time of a photo; ``≈`` marks the file time (end of reception, not the shot)."""
     if when is None:
-        return "—"
+        return "-"
     return ("≈ " if when.approximate else "") + when.time.astimezone().strftime(fmt)
 
 

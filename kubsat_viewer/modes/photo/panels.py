@@ -41,7 +41,7 @@ _TIME_SOURCES = {
 
 def _fmt(value: object) -> str:
     if value is None:
-        return "—"
+        return "-"
     if isinstance(value, float):
         return f"{value:g}"
     if isinstance(value, tuple):

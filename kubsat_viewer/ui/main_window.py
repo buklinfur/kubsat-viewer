@@ -145,7 +145,7 @@ class MainWindow(QMainWindow):
     # --- status --------------------------------------------------------------------------
 
     def _on_source_started(self, name: str, uri: str) -> None:
-        self.setWindowTitle(f"{Path(uri).name} — {APP_TITLE}")
+        self.setWindowTitle(f"{Path(uri).name} - {APP_TITLE}")
         self.refresh_status()
 
     def refresh_status(self) -> None:

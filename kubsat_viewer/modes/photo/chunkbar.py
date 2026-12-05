@@ -82,7 +82,7 @@ def caption(photo: Photo) -> str:
         text = f"Принято {_bytes(received)} байт · ожидаемый размер неизвестен"
     inner = holes(segments(photo.chunk_map, total))
     if inner:
-        listed = ", ".join(f"{_bytes(h.start)}–{_bytes(h.end)}" for h in inner[:_LISTED_HOLES])
+        listed = ", ".join(f"{_bytes(h.start)}-{_bytes(h.end)}" for h in inner[:_LISTED_HOLES])
         more = len(inner) - _LISTED_HOLES
         text += f"\nНет байт: {listed}" + (f" и ещё {more}" if more > 0 else "")
     for gap in unknown_position_gaps(photo.chunk_map, photo.gaps):

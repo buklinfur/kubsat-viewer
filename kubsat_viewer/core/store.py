@@ -1,7 +1,7 @@
 """SessionStore: the single source of truth for the open session.
 
 Invariants:
-- State changes only through ``apply`` (and ``clear``), always from one thread — the GUI
+- State changes only through ``apply`` (and ``clear``), always from one thread - the GUI
   thread in the application. The store has no locks on purpose.
 - Listeners receive the *normalized* event: adding an existing id is reported as
   ``ItemUpdated``, updating an unknown id as ``ItemAdded``, removing an unknown id is

@@ -79,5 +79,5 @@ def test_holes_in_place_are_listed_not_broken() -> None:
     assert holes(segments(chunk_map, 2000))[0] == Segment(MISSING, 192, 256)
     assert len(holes(segments(chunk_map, 2000))) == 4  # the tail 1400..2000 is not a hole
     text = caption(p)  # type: ignore[arg-type]
-    assert "Нет байт: 192–256, 576–704, 1 000–1 100 и ещё 1" in text
+    assert "Нет байт: 192-256, 576-704, 1 000-1 100 и ещё 1" in text
     assert "позиция в кадре неизвестна" not in text
