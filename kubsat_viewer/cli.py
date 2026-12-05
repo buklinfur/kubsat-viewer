@@ -47,11 +47,14 @@ def build_parser() -> argparse.ArgumentParser:
 def run_gui(path: Path | None, source: str, watch: bool = True) -> int:
     from PySide6.QtWidgets import QApplication
 
+    from kubsat_viewer.app.icon import app_icon, set_windows_app_id
     from kubsat_viewer.ui.main_window import MainWindow
 
+    set_windows_app_id()
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("kubsat-viewer")
     app.setOrganizationName("kubsat-viewer")
+    QApplication.setWindowIcon(app_icon())
     window = MainWindow()
     if path is not None:
         try:

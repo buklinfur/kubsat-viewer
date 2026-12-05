@@ -31,6 +31,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 SourceDir=..
 OutputDir=dist\installer
 OutputBaseFilename={#AppName}-{#AppVersion}-setup
+SetupIconFile=kubsat_viewer\resources\icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName} {#AppVersion}
 Compression=lzma2/max

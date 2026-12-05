@@ -101,6 +101,7 @@ uv run pytest
 | `kubsat_viewer/cli.py` | точка входа `kubsat-viewer` |
 | `vc0706/` | отдельный пакет: сборка JPEG из потока камеры VC0706, команда `vc0706-decode` ([vc0706/README.md](vc0706/README.md)) |
 | `kubsat_viewer/exit_codes.py` | коды выхода |
+| `kubsat_viewer/resources/` | иконка приложения: `icon.svg` (исходник), `icon.ico`, PNG по размерам |
 | `kubsat_viewer/logging_setup.py` | настройка логирования |
 | `tests/` | тесты pytest (`core/`, `decoders/`, `sources/`, `vc0706/` — без Qt; `gui/` — дымовые pytest-qt) |
 | `tools/make_sample_session.py` | генератор тестовой сессии |
@@ -115,13 +116,15 @@ PyInstaller и Inno Setup в зависимости проекта не вход
 `winget install JRSoftware.InnoSetup --scope user`.
 
 ```
-uv run --with pyinstaller pyinstaller --noconfirm --windowed --name kubsat-viewer --specpath build --workpath build --distpath dist kubsat_viewer/__main__.py
+uv run --with pyinstaller pyinstaller --noconfirm --windowed --name kubsat-viewer --icon "$PWD\kubsat_viewer\resources\icon.ico" --add-data "$PWD\kubsat_viewer\resources:kubsat_viewer\resources" --specpath build --workpath build --distpath dist kubsat_viewer/__main__.py
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer\kubsat-viewer.iss
 ```
 
 Результат: `dist\kubsat-viewer\kubsat-viewer.exe` (папка целиком) и
 `dist\installer\kubsat-viewer-<версия>-setup.exe`. Установщик по умолчанию ставит для текущего
 пользователя без прав администратора; ярлык в «Пуске», на рабочем столе — по галочке.
+Иконка (`kubsat_viewer/resources/`, исходник `icon.svg`) вшивается в exe и установщик; пути в
+`--icon` и `--add-data` абсолютные, потому что относительные PyInstaller считает от `--specpath`.
 Окно без консоли, лог — в `%LOCALAPPDATA%\kubsat-viewer\Logs`. Версию в `/DAppVersion`
 держите равной `version` из `pyproject.toml`.
 
