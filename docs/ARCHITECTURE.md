@@ -46,6 +46,7 @@ flowchart TD
 | `decoders/vc0706_adapter.py` | Адаптер пакета `vc0706`: `*.vc0706` → `DecodedImage` |
 | `core/store.py` | `SessionStore` — единственное состояние сессии, подписка на изменения |
 | `core/analysis.py` | Сводка «сколько заснято» и экспорт в CSV с ближайшей ТМИ |
+| `core/objects.py` | Поиск картинок в белых рамках на снимке и группировка одинаковых в объекты, numpy и Pillow (D-027) |
 | `sources/base.py` | Протокол `Source` и `SourceOpenError` |
 | `sources/registry.py` | Реестр источников: имя → фабрика `(uri, *, watch)` |
 | `sources/folder.py` | `FolderSource` — обход папки, выбор декодера по реестру, событие на каждый снимок и журнал ТМИ; при `watch` — опрос раз в 0,5 с (D-020) |
@@ -62,6 +63,7 @@ flowchart TD
 | `modes/photo/upscale.py` | Апскейлер кадра: интерполяции и фильтры Pillow, без Qt (D-026) |
 | `modes/photo/panels.py` | Панель снимка с ТМИ (длинные значения раскрываются) и панель сводки |
 | `modes/photo/chunkbar.py` | Полоса «карта докачки» под кадром: принято, не принято, пропуски |
+| `modes/objects/mode.py` | `ObjectsMode` — вкладка «Анализ объектов»: запуск в потоке, дерево объектов, кадр с рамками (D-027) |
 | `modes/telemetry/mode.py` | `TelemetryMode` — дерево полей ТМИ и графики pyqtgraph с метками снимков (D-025) |
 | `ui/main_window.py` | Главное окно: меню, вкладки режимов, строка статуса |
 | `cli.py` | Разбор аргументов, логирование, запуск GUI |

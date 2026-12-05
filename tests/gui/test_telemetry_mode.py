@@ -23,7 +23,11 @@ def telemetry_mode(window: MainWindow) -> TelemetryMode:
 
 
 def test_tab_is_registered(window: MainWindow) -> None:
-    assert [window.tabs.tabText(i) for i in range(window.tabs.count())] == ["Фото", "Телеметрия"]
+    assert [window.tabs.tabText(i) for i in range(window.tabs.count())] == [
+        "Фото",
+        "Телеметрия",
+        "Анализ объектов",
+    ]
     assert telemetry_mode(window).info.text().startswith("В папке нет ТМИ")
 
 

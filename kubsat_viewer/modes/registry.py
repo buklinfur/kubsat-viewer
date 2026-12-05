@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from kubsat_viewer.modes.base import ModeContext, ViewMode
+from kubsat_viewer.modes.objects import ObjectsMode
 from kubsat_viewer.modes.photo import PhotoMode
 from kubsat_viewer.modes.telemetry import TelemetryMode
 
@@ -34,3 +35,4 @@ def create_all(context: ModeContext) -> list[tuple[str, ViewMode]]:
 # --- built-in modes ------------------------------------------------------------------------
 register("photo", PhotoMode)
 register("telemetry", TelemetryMode)
+register("objects", ObjectsMode)
