@@ -45,17 +45,35 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run_gui(path: Path | None, source: str, watch: bool = True) -> int:
+    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
     from kubsat_viewer.app.icon import app_icon, set_windows_app_id
-    from kubsat_viewer.ui.main_window import MainWindow
+    from kubsat_viewer.app.settings import Settings
+    from kubsat_viewer.app.theme import apply_theme
+    from kubsat_viewer.core.i18n import set_language
+    from kubsat_viewer.ui.main_window import MainWindow, rebuild
 
     set_windows_app_id()
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("kubsat-viewer")
     app.setOrganizationName("kubsat-viewer")
     QApplication.setWindowIcon(app_icon())
-    window = MainWindow()
+    settings = Settings()
+    apply_theme(settings.theme)
+    set_language(settings.language)
+    window = MainWindow(settings)
+
+    def on_rebuild() -> None:
+        nonlocal window
+        window = rebuild(window)
+        window.rebuild_requested.connect(later)
+
+    def later() -> None:
+        # Out of the old window's menu handler: replacing the window deletes it.
+        QTimer.singleShot(0, on_rebuild)
+
+    window.rebuild_requested.connect(later)
     if path is not None:
         try:
             window.open_path(path, source, watch=watch)

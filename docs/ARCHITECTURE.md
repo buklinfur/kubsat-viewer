@@ -45,6 +45,7 @@ flowchart TD
 | `decoders/jpeg.py` | Готовый JPEG: полнота по `transfer` или маркерам FFD8…FFD9 |
 | `decoders/vc0706_adapter.py` | Адаптер пакета `vc0706`: `*.vc0706` → `DecodedImage` |
 | `core/store.py` | `SessionStore` - единственное состояние сессии, подписка на изменения |
+| `core/i18n.py` | Язык интерфейса: `tr()`, русский текст - ключ, английский из словаря (D-029) |
 | `core/analysis.py` | Сводка «сколько заснято» и экспорт в CSV с ближайшей ТМИ |
 | `core/objects.py` | Поиск картинок в белых рамках на снимке и группировка одинаковых в объекты, numpy и Pillow (D-027) |
 | `sources/base.py` | Протокол `Source` и `SourceOpenError` |
@@ -53,7 +54,8 @@ flowchart TD
 | `app/bridge.py` | `StoreBridge` - события из любого потока → `store.apply` в GUI-потоке → Qt-сигналы |
 | `app/runner.py` | `SourceRunner` - запуск источника в `QThread`, остановка, смена сессии |
 | `app/images.py` | `ImageLoader` - декодирование в `QThreadPool`, LRU-кэш миниатюр и кадров |
-| `app/settings.py` | Последняя папка и геометрия окна (`QSettings`) |
+| `app/settings.py` | Последняя папка, геометрия окна, тема и язык (`QSettings`) |
+| `app/theme.py` | Тема: Fusion со светлой или тёмной палитрой, «системная» следит за ОС; графики pyqtgraph перекрашиваются (D-029) |
 | `app/export.py` | Диалог экспорта сводки в CSV (общий для меню и режима фото) |
 | `modes/base.py` | Протокол `ViewMode` и `ModeContext` (что режим получает при создании) |
 | `modes/registry.py` | Реестр режимов |
@@ -62,10 +64,11 @@ flowchart TD
 | `modes/photo/viewer.py` | `ImageView` - просмотр с зумом колесом, «вписать», 1:1 |
 | `modes/photo/upscale.py` | Апскейлер кадра: интерполяции и фильтры Pillow, без Qt (D-026) |
 | `modes/photo/panels.py` | Панель снимка с ТМИ (длинные значения раскрываются) и панель сводки |
+| `modes/photo/timeline.py` | Временная шкала снимков (pyqtgraph): метки по времени съёмки, покрытие ТМИ, щелчок выбирает снимок |
 | `modes/photo/chunkbar.py` | Полоса «карта докачки» под кадром: принято, не принято, пропуски |
 | `modes/objects/mode.py` | `ObjectsMode` - вкладка «Анализ объектов»: запуск в потоке, дерево объектов, кадр с рамками (D-027) |
 | `modes/telemetry/mode.py` | `TelemetryMode` - дерево полей ТМИ и графики pyqtgraph с метками снимков (D-025) |
-| `ui/main_window.py` | Главное окно: меню, вкладки режимов, строка статуса |
+| `ui/main_window.py` | Главное окно: меню (в т.ч. «Вид»), вкладки режимов, строка статуса; `rebuild` - новое окно на смену языка |
 | `cli.py` | Разбор аргументов, логирование, запуск GUI |
 | `vc0706/offsets.py` | Разбор формата OFFSETS: заголовок `VC0706O1`, записи со смещением |
 | `vc0706/frames.py` | Разбор потока UART на ответы READ_FBUF (ложные заголовки, эхо, мусор) |

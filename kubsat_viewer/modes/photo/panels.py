@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from kubsat_viewer.core.i18n import tr
 from kubsat_viewer.core.analysis import Summary
 from kubsat_viewer.core.models import Photo
 from kubsat_viewer.core.telemetry import Nearest, Timeline
@@ -60,9 +61,9 @@ def summary(value: object) -> str:
     if len(text) <= SHORT:
         return text
     if isinstance(value, tuple):
-        return f"[{len(value)} эл.] {text[: SHORT - 12]}…"
+        return "[" + tr("{n} эл.").format(n=len(value)) + f"] {text[: SHORT - 12]}…"
     if isinstance(value, Mapping):
-        return f"{{{len(value)} полей}} {text[: SHORT - 12]}…"
+        return "{" + tr("{n} полей").format(n=len(value)) + f"}} {text[: SHORT - 12]}…"
     return text
 
 
@@ -95,18 +96,20 @@ def format_duration(seconds: float) -> str:
     hours, rest = divmod(rest, 3600)
     minutes, secs = divmod(rest, 60)
     if days:
-        return f"{days} д {hours} ч"
+        return tr("{d} д {h} ч").format(d=days, h=hours)
     if hours:
-        return f"{hours} ч {minutes} мин"
-    return f"{minutes} мин {secs} с" if minutes else f"{secs} с"
+        return tr("{h} ч {m} мин").format(h=hours, m=minutes)
+    if minutes:
+        return tr("{m} мин {s} с").format(m=minutes, s=secs)
+    return tr("{s} с").format(s=secs)
 
 
 def format_offset(offset_s: float) -> str:
     """Where a record lies relative to the photo, in words."""
     if round(offset_s) == 0:
-        return "в момент снимка"
-    side = "раньше" if offset_s < 0 else "позже"
-    return f"на {format_duration(abs(offset_s))} {side} снимка"
+        return tr("в момент снимка")
+    text = tr("на {d} раньше снимка") if offset_s < 0 else tr("на {d} позже снимка")
+    return text.format(d=format_duration(abs(offset_s)))
 
 
 def reveal_in_file_manager(photo: Photo) -> None:
@@ -128,10 +131,10 @@ class MetaPanel(QWidget):
         self._collapsed: set[str] = set()
         self.tree = QTreeWidget()
         self.tree.setColumnCount(2)
-        self.tree.setHeaderLabels(["Поле", "Значение"])
+        self.tree.setHeaderLabels([tr("Поле"), tr("Значение")])
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.setWordWrap(True)
-        self.reveal_button = QPushButton("Показать в проводнике")
+        self.reveal_button = QPushButton(tr("Показать в проводнике"))
         self.reveal_button.clicked.connect(self._reveal)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -153,27 +156,27 @@ class MetaPanel(QWidget):
         timeline = timeline if timeline is not None else Timeline(())
         when = timeline.photo_time(photo)
         self._section(
-            "Снимок",
+            tr("Снимок"),
             {
-                "Файл": photo.id,
-                "Время": (
-                    f"{time_text(when, '%d.%m.%Y %H:%M:%S')} ({_TIME_SOURCES[when.source]})"
+                tr("Файл"): photo.id,
+                tr("Время"): (
+                    f"{time_text(when, '%d.%m.%Y %H:%M:%S')} ({tr(_TIME_SOURCES[when.source])})"
                     if when
                     else None
                 ),
-                "Статус": status_text(photo),
+                tr("Статус"): status_text(photo),
             },
         )
         nearest = timeline.nearest(when.time) if when else []
         if not nearest:
-            self._section("ТМИ", {})
+            self._section(tr("ТМИ"), {})
         for n in nearest:
             self._telemetry(n)
         if photo.meta.extra:
-            self._section("Дополнительно", photo.meta.extra)
+            self._section(tr("Дополнительно"), photo.meta.extra)
         if photo.warnings:
             warnings = self._section(
-                "Предупреждения", {str(i + 1): w for i, w in enumerate(photo.warnings)}
+                tr("Предупреждения"), {str(i + 1): w for i, w in enumerate(photo.warnings)}
             )
             warnings.setForeground(0, Qt.GlobalColor.darkYellow)
         for i in range(self.tree.topLevelItemCount()):
@@ -189,7 +192,7 @@ class MetaPanel(QWidget):
         top.setToolTip(1, top.text(1))
 
     def _section(self, title: str, rows: Mapping[str, object]) -> QTreeWidgetItem:
-        top = QTreeWidgetItem(self.tree, [title, "" if rows else "нет данных"])
+        top = QTreeWidgetItem(self.tree, [title, "" if rows else tr("нет данных")])
         for key, value in rows.items():
             _add_value(top, key, value)
         return top
@@ -246,7 +249,7 @@ class SummaryPanel(QWidget):
         super().__init__(parent)
         self.label = QLabel()
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.export_button = QPushButton("Экспорт CSV…")
+        self.export_button = QPushButton(tr("Экспорт CSV…"))
         self.export_button.clicked.connect(self.export_requested)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -254,5 +257,9 @@ class SummaryPanel(QWidget):
         layout.addWidget(self.export_button)
 
     def show_summary(self, s: Summary) -> None:
-        self.label.setText(f"Снимков: {s.total} · полных: {s.complete} · частичных: {s.partial}")
+        self.label.setText(
+            tr("Снимков: {n} · полных: {c} · частичных: {p}").format(
+                n=s.total, c=s.complete, p=s.partial
+            )
+        )
         self.export_button.setEnabled(s.total > 0)

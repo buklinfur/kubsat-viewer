@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from kubsat_viewer.core.i18n import tr
 from kubsat_viewer.app.images import FULL, image_source
 from kubsat_viewer.core.models import Photo
 from kubsat_viewer.core.objects import Analysis, SceneObject, Sighting, analyse, export_csv
@@ -53,7 +54,7 @@ TABLE_COLUMNS = [
     "Снимки (щелчок - кадр с разметкой)",
     "Первый снимок",
     "ТМИ рядом",
-]
+]  # through tr() when shown
 SHOTS_COLUMN = 3
 
 
@@ -75,7 +76,7 @@ def _open(photo: Photo) -> Image.Image | str:
         image.load()
         return image
     except Exception as exc:  # Pillow raises many types for broken data
-        return f"не декодируется: {exc}"
+        return tr("не декодируется: {exc}").format(exc=exc)
 
 
 class _Signals(QObject):
@@ -104,7 +105,9 @@ def _crop_image(s: Sighting) -> QImage:
 
 
 class ObjectsMode:
-    title = "Анализ объектов"
+    @property
+    def title(self) -> str:
+        return tr("Анализ объектов")
 
     def __init__(self, context: ModeContext) -> None:
         self._ctx = context
@@ -121,15 +124,17 @@ class ObjectsMode:
         self._signals = _Signals(self._widget)
         self._signals.progress.connect(self._on_progress)
         self._signals.finished.connect(self._on_finished)
-        self.button = QPushButton("Анализировать")
+        self.button = QPushButton(tr("Анализировать"))
         self.button.clicked.connect(self.start)
-        self.export_button = QPushButton("Экспорт CSV…")
+        self.export_button = QPushButton(tr("Экспорт CSV…"))
         self.export_button.setEnabled(False)
         self.export_button.clicked.connect(self.export_dialog)
-        self.status = QLabel("Нажмите «Анализировать»: найти картинки на снимках и сгруппировать")
+        self.status = QLabel(
+            tr("Нажмите «Анализировать»: найти картинки на снимках и сгруппировать")
+        )
         self.status.setWordWrap(True)
         self.table = QTableWidget(0, len(TABLE_COLUMNS))
-        self.table.setHorizontalHeaderLabels(TABLE_COLUMNS)
+        self.table.setHorizontalHeaderLabels([tr(c) for c in TABLE_COLUMNS])
         self.table.setIconSize(QSize(ICON, ICON))
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(ICON + 6)
@@ -139,7 +144,7 @@ class ObjectsMode:
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.verticalHeader().setDefaultSectionSize(ICON + 30)
         self.shot_buttons: list[QToolButton] = []
-        self.preview = QLabel("Выберите снимок объекта")
+        self.preview = QLabel(tr("Выберите снимок объекта"))
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumWidth(320)
 
@@ -174,7 +179,7 @@ class ObjectsMode:
         self._photos = {p.id: p for p in photos}
         self.outdated = False
         self.button.setEnabled(False)
-        self.status.setText(f"Анализ: 0 из {len(photos)}…")
+        self.status.setText(tr("Анализ: {done} из {total}…").format(done=0, total=len(photos)))
         self._pool.start(_Task(self._signals, self._run, photos))
 
     def wait(self) -> None:
@@ -183,7 +188,7 @@ class ObjectsMode:
 
     def _on_progress(self, run: int, done: int, total: int) -> None:
         if run == self._run:
-            self.status.setText(f"Анализ: {done} из {total}…")
+            self.status.setText(tr("Анализ: {done} из {total}…").format(done=done, total=total))
 
     def _on_finished(self, run: int, result: Analysis) -> None:
         if run != self._run:
@@ -205,14 +210,16 @@ class ObjectsMode:
             return
         found = sum(f.regions > 0 for f in r.frames)
         dark = len(r.objects) - len(r.confident)
-        text = (
-            f"Различных объектов: {len(r.confident)} (повторных снимков: {r.repeats}). "
-            f"Снимков: {len(r.frames)}, с найденными картинками: {found}."
+        text = tr("Различных объектов: {n} (повторных снимков: {repeats}).").format(
+            n=len(r.confident), repeats=r.repeats
+        )
+        text += " " + tr("Снимков: {n}, с найденными картинками: {found}.").format(
+            n=len(r.frames), found=found
         )
         if dark:
-            text += f" Ещё {dark} - слишком тёмные, в счёт не идут."
+            text += " " + tr("Ещё {n} - слишком тёмные, в счёт не идут.").format(n=dark)
         if self.outdated:
-            text += " Сессия изменилась - результат устарел, запустите анализ снова."
+            text += " " + tr("Сессия изменилась - результат устарел, запустите анализ снова.")
         self.status.setText(text)
 
     # --- showing -------------------------------------------------------------------------
@@ -225,7 +232,7 @@ class ObjectsMode:
         for row, obj in enumerate(result.objects):
             when, tmi = self._describe(obj.sightings[0])
             best = max(obj.sightings, key=lambda s: s.contrast)
-            preview = QTableWidgetItem("" if obj.confident else "тёмный, не засчитан")
+            preview = QTableWidgetItem("" if obj.confident else tr("тёмный, не засчитан"))
             preview.setIcon(QIcon(QPixmap.fromImage(_crop_image(best))))
             cells = {
                 0: QTableWidgetItem(str(obj.number)),
@@ -265,13 +272,15 @@ class ObjectsMode:
         photo = self._photos.get(s.photo_id)
         when = self._timeline.photo_time(photo) if photo is not None else None
         if when is None:
-            return "", "нет данных"
+            return "", tr("нет данных")
         time_text = when.time.astimezone().strftime("%d.%m %H:%M:%S")
         if when.approximate:
             time_text += " ≈"
         nearest = self._timeline.nearest(when.time)
-        tmi = ", ".join(f"{n.record.type} {n.offset_s:+.0f} с" for n in nearest)
-        return time_text, tmi or "нет данных"
+        tmi = ", ".join(
+            n.record.type + " " + tr("{s} с").format(s=f"{n.offset_s:+.0f}") for n in nearest
+        )
+        return time_text, tmi or tr("нет данных")
 
     def export_dialog(self) -> Path | None:
         if self.result is None:
@@ -279,7 +288,7 @@ class ObjectsMode:
         folder = self._ctx.settings.last_folder
         start = str(folder / "objects.csv") if folder else "objects.csv"
         name, _ = QFileDialog.getSaveFileName(
-            self._widget, "Экспорт объектов", start, "CSV (*.csv)"
+            self._widget, tr("Экспорт объектов"), start, "CSV (*.csv)"
         )
         return self.export_to(Path(name)) if name else None
 
@@ -291,7 +300,9 @@ class ObjectsMode:
         except OSError as exc:
             log.error("Objects CSV export to %s failed: %s", path, exc)
             QMessageBox.warning(
-                self._widget, "Экспорт объектов", f"Не удалось записать {path}:\n{exc}"
+                self._widget,
+                tr("Экспорт объектов"),
+                tr("Не удалось записать {path}:\n{exc}").format(path=path, exc=exc),
             )
             return None
         return path

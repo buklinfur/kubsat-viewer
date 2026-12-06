@@ -25,6 +25,8 @@ from kubsat_viewer.core.models import Photo, TelemetryLog, TelemetryRecord
 
 EPOCH = datetime(1900, 1, 1, tzinfo=timezone.utc)
 PHOTO_TYPE = "PHOTO"
+# The stand sends a record every 3-4 s; a longer silence is a pause (a photo being sent).
+COVERAGE_GAP_S = 30.0
 
 
 def _freeze(value: object) -> object:
@@ -162,6 +164,17 @@ class Timeline:
             datetime.fromtimestamp(min(times), timezone.utc),
             datetime.fromtimestamp(max(times), timezone.utc),
         )
+
+    def coverage(self, gap_s: float = COVERAGE_GAP_S) -> list[tuple[float, float]]:
+        """POSIX (start, end) of the runs of telemetry with no silence longer than ``gap_s``."""
+        stamps = sorted(t for kind_stamps in self._stamps.values() for t in kind_stamps)
+        runs: list[tuple[float, float]] = []
+        for t in stamps:
+            if runs and t - runs[-1][1] <= gap_s:
+                runs[-1] = (runs[-1][0], t)
+            else:
+                runs.append((t, t))
+        return runs
 
     def photo_time(self, photo: Photo) -> PhotoTime | None:
         """When the photo was taken: ``PHOTO`` record, else its JSON, else its file time."""

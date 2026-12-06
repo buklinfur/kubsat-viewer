@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from kubsat_viewer.app.theme import ThemedPlots
+from kubsat_viewer.core.i18n import tr
 from kubsat_viewer.core.models import TelemetryLog
 from kubsat_viewer.core.store import variant_key
 from kubsat_viewer.core.telemetry import Timeline, field_of
@@ -55,7 +57,9 @@ def connect_mask(xs: np.ndarray) -> np.ndarray:
 
 
 class TelemetryMode:
-    title = "Телеметрия"
+    @property
+    def title(self) -> str:
+        return tr("Телеметрия")
 
     def __init__(self, context: ModeContext) -> None:
         self._ctx = context
@@ -76,14 +80,14 @@ class TelemetryMode:
         self._replot_timer.timeout.connect(self.replot)
 
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Поле"])
+        self.tree.setHeaderLabels([tr("Поле")])
         self.tree.itemChanged.connect(lambda *_: self._replot_timer.start())
-        self.whole = QCheckBox("Вся запись")
-        self.whole.setToolTip("Показать весь период ТМИ, а не только период снимков")
+        self.whole = QCheckBox(tr("Вся запись"))
+        self.whole.setToolTip(tr("Показать весь период ТМИ, а не только период снимков"))
         self.whole.toggled.connect(lambda _checked: self.apply_range())
         self.info = QLabel()
         self.info.setWordWrap(True)
-        self.plots = pg.GraphicsLayoutWidget()
+        self.plots = ThemedPlots()
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -281,7 +285,7 @@ class TelemetryMode:
 
     def _describe(self, rng: tuple[float, float] | None) -> str:
         if not self.timeline.types:
-            return "В папке нет ТМИ (файлов *.jsonl с записями)"
+            return tr("В папке нет ТМИ (файлов *.jsonl с записями)")
         if rng is None:
             return ""
         records = sum(
@@ -289,9 +293,9 @@ class TelemetryMode:
             for kind in self.timeline.types
             for r in self.timeline.of_type(kind)
         )
-        text = f"{_local(rng[0])} - {_local(rng[1])} · записей ТМИ: {records}"
+        text = f"{_local(rng[0])} - {_local(rng[1])} · " + tr("записей ТМИ: {n}").format(n=records)
         if not self.whole.isChecked() and records == 0:
-            text += " · в период снимков ТМИ нет, включите «Вся запись»"
+            text += " · " + tr("в период снимков ТМИ нет, включите «Вся запись»")
         elif not self.checked():
-            text += " · отметьте поля слева"
+            text += " · " + tr("отметьте поля слева")
         return text

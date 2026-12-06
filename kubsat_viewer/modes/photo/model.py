@@ -18,6 +18,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QImage
 
+from kubsat_viewer.core.i18n import tr
 from kubsat_viewer.app.bridge import StoreBridge
 from kubsat_viewer.app.images import THUMB_SIZE, ImageLoader
 from kubsat_viewer.core.models import DataKind, Photo
@@ -31,24 +32,28 @@ _Index = QModelIndex | QPersistentModelIndex
 
 
 def size_text(n: int) -> str:
-    return f"{n} Б" if n < 1024 else f"{n / 1024:.1f} КБ".replace(".", ",")
+    if n < 1024:
+        return tr("{n} Б").format(n=n)
+    return tr("{n} КБ").format(n=f"{n / 1024:.1f}".replace(".", ","))
 
 
 def status_text(photo: Photo) -> str:
     receiving = photo.meta.transfer is not None and photo.meta.transfer.in_progress
     if photo.is_complete:
-        status = "полный"
+        status = tr("полный")
     elif receiving:
         # The writer announced a start and no end yet (contract v2): still arriving.
-        status = "приём…" + (f" {photo.completeness:.0%}" if photo.completeness is not None else "")
+        status = tr("приём…") + (
+            f" {photo.completeness:.0%}" if photo.completeness is not None else ""
+        )
     elif photo.completeness == 0.0 and not photo.received_bytes:
-        status = "пустой"
+        status = tr("пустой")
     elif photo.completeness == 0.0:
-        status = f"без данных · {size_text(photo.received_bytes)}"
+        status = tr("без данных") + f" · {size_text(photo.received_bytes)}"
     elif photo.completeness is not None:
-        status = f"частичный {photo.completeness:.0%}"
+        status = tr("частичный") + f" {photo.completeness:.0%}"
     else:
-        status = f"частичный · {size_text(photo.received_bytes)}"
+        status = tr("частичный") + f" · {size_text(photo.received_bytes)}"
     if photo.warnings:
         status += f" · ⚠ {len(photo.warnings)}"
     return status
@@ -201,6 +206,9 @@ class FormatFilterProxy(QSortFilterProxyModel):
             self.beginFilterChange()
             self._shown, self._format = new, fmt
             self.endFilterChange()
+
+    def shows(self, item_id: str) -> bool:
+        return self._shown is None or item_id in self._shown
 
     def filterAcceptsRow(self, source_row: int, source_parent: _Index) -> bool:
         if self._shown is None:

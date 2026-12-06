@@ -15,6 +15,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
 
+from kubsat_viewer.core.i18n import tr
 from kubsat_viewer.core.models import Photo
 
 RECEIVED, MISSING, UNKNOWN = "received", "missing", "unknown"
@@ -76,17 +77,21 @@ def caption(photo: Photo) -> str:
     total = expected_size(photo)
     # A plain JPEG cut in its header has completeness 0 but no expected size (D-021).
     if photo.completeness is not None and (total is not None or photo.completeness > 0):
-        text = f"Принято {photo.completeness:.0%}"
-        text += f" · {_bytes(received)} из {_bytes(total)} байт" if total else ""
+        text = tr("Принято {p}").format(p=f"{photo.completeness:.0%}")
+        if total:
+            text += " · " + tr("{a} из {b} байт").format(a=_bytes(received), b=_bytes(total))
     else:
-        text = f"Принято {_bytes(received)} байт · ожидаемый размер неизвестен"
+        text = tr("Принято {n} байт · ожидаемый размер неизвестен").format(n=_bytes(received))
     inner = holes(segments(photo.chunk_map, total))
     if inner:
         listed = ", ".join(f"{_bytes(h.start)}-{_bytes(h.end)}" for h in inner[:_LISTED_HOLES])
         more = len(inner) - _LISTED_HOLES
-        text += f"\nНет байт: {listed}" + (f" и ещё {more}" if more > 0 else "")
+        text += "\n" + tr("Нет байт: {list}").format(list=listed)
+        text += tr(" и ещё {n}").format(n=more) if more > 0 else ""
     for gap in unknown_position_gaps(photo.chunk_map, photo.gaps):
-        text += f"\nПропуск после байта {_bytes(gap)}, позиция в кадре неизвестна"
+        text += "\n" + tr("Пропуск после байта {n}, позиция в кадре неизвестна").format(
+            n=_bytes(gap)
+        )
     return text
 
 

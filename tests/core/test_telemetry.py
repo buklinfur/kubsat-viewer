@@ -145,3 +145,14 @@ def test_photo_time_prefers_photo_record_then_json_then_file() -> None:
     when = timeline.photo_time(photo("photo_3.jpg", file_time=late))
     assert when is not None and (when.time, when.source, when.approximate) == (late, "file", True)
     assert timeline.photo_time(photo("photo_3.jpg")) is None
+
+
+def test_coverage_splits_at_silences_over_the_gap() -> None:
+    lines = [tmi_line(T0 + k * 4 * S, v=k) for k in range(3)]  # 0, 4, 8 s
+    lines += [tmi_line(T0 + 200 * S, "TMI_11", w=1), tmi_line(T0 + 203 * S, w=2)]
+    lines.append(tmi_line(T0 + 100 * S, "PHOTO", name="a.jpg"))  # not telemetry
+    t0 = T0.timestamp()
+    runs = Timeline([telemetry_log(*lines)]).coverage()
+    assert runs == [(t0, t0 + 8), (t0 + 200, t0 + 203)]
+    assert Timeline([telemetry_log(*lines)]).coverage(gap_s=500) == [(t0, t0 + 203)]
+    assert Timeline(()).coverage() == []

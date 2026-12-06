@@ -22,3 +22,15 @@ def test_roundtrip(tmp_path: Path) -> None:
     second = Settings(QSettings(ini, QSettings.Format.IniFormat))
     assert second.last_folder == tmp_path / "session"
     assert second.window_geometry == QByteArray(b"\x01\x02")
+
+
+def test_view_choices_roundtrip_and_reject_unknown(tmp_path: Path) -> None:
+    ini = str(tmp_path / "s.ini")
+    first = Settings(QSettings(ini, QSettings.Format.IniFormat))
+    assert (first.theme, first.language) == ("system", "ru")
+    first.theme, first.language = "dark", "en"
+    first.sync()
+    second = Settings(QSettings(ini, QSettings.Format.IniFormat))
+    assert (second.theme, second.language) == ("dark", "en")
+    second.theme, second.language = "neon", "fr"
+    assert (second.theme, second.language) == ("system", "ru")
