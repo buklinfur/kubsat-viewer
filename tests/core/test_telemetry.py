@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from kubsat_viewer.core.telemetry import EPOCH, Timeline, field_of, leaves, parse_log
+from kubsat_viewer.core.telemetry import EPOCH, Timeline, field_of, leaves, name_time, parse_log
 from tests.factories import T0, photo, telemetry_log, tmi_line
 
 S = timedelta(seconds=1)
@@ -156,3 +156,27 @@ def test_coverage_splits_at_silences_over_the_gap() -> None:
     assert runs == [(t0, t0 + 8), (t0 + 200, t0 + 203)]
     assert Timeline([telemetry_log(*lines)]).coverage(gap_s=500) == [(t0, t0 + 203)]
     assert Timeline(()).coverage() == []
+
+
+def test_time_from_file_name_in_telemetry_seconds() -> None:
+    stand = EPOCH + timedelta(seconds=4005518530)
+    assert stand == datetime(2026, 12, 6, 4, 2, 10, tzinfo=timezone.utc)
+    assert name_time("photo_4005518530.jpg") == stand
+    assert name_time(r"C:\stand\photo_4005518530.bin") == stand
+    for name in ("photo1.jpg", "photo_123.jpg", "photo_40055185301.jpg", "img_0001.jpg"):
+        assert name_time(name) is None
+    assert name_time("photo_0000000001.jpg") is None  # 1900: not a time of a shot
+    assert name_time("4005518530_4005518531.jpg") is None  # ambiguous
+
+
+def test_photo_time_from_name_ranks_between_json_and_file() -> None:
+    stand = EPOCH + timedelta(seconds=4005518530)
+    late = stand + 600 * S
+    named = photo("photo_4005518530.jpg", file_time=late)
+    when = Timeline(()).photo_time(named)
+    assert when is not None and (when.time, when.source, when.approximate) == (stand, "name", False)
+    when = Timeline(()).photo_time(replace(named, meta=replace(named.meta, taken_at=late)))
+    assert when is not None and when.source == "meta"
+    tied = Timeline([telemetry_log(tmi_line(late, "PHOTO", name="photo_4005518530"))])
+    when = tied.photo_time(named)
+    assert when is not None and when.source == "tmi"

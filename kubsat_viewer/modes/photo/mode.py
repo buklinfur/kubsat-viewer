@@ -235,7 +235,8 @@ class PhotoMode:
     def _filter(self, fmt: str, keep: str | None) -> None:
         """Apply the format filter, then select ``keep`` again: a filter change drops the
         selection even of rows that stay visible."""
-        self.proxy.update([p.id for p in self._ctx.store.photos()], fmt or None)
+        fmt_or_all = fmt if self.format_combo.count() > 1 else None
+        self.proxy.update([p.id for p in self._ctx.store.photos()], fmt_or_all)
         if keep is not None and not self.select(keep) and self._current_id is not None:
             self._current_id = None
             self._show_current()

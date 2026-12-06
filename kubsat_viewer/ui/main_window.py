@@ -27,6 +27,7 @@ from kubsat_viewer.app.settings import Settings
 from kubsat_viewer.app.theme import apply_theme
 from kubsat_viewer.core import i18n
 from kubsat_viewer.core.i18n import tr
+from kubsat_viewer.core.analysis import summarize
 from kubsat_viewer.core.models import DataKind
 from kubsat_viewer.core.store import SessionStore
 from kubsat_viewer.modes import registry as modes
@@ -224,7 +225,7 @@ class MainWindow(QMainWindow):
                 state = tr("загрузка…") if self.runner.is_running else tr("готово")
             self.source_label.setText(f"{self.runner.source_name}: {self.runner.uri} ({state})")
         count = self.store.count(DataKind.PHOTO)
-        self.count_label.setText(tr("Снимков: {n}").format(n=count))
+        self.count_label.setText(tr("Снимков: {n}").format(n=summarize(self.store.photos()).total))
         self.export_action.setEnabled(count > 0)
         errors = self.store.errors
         self.error_label.setText(tr("Ошибок: {n}").format(n=len(errors)) if errors else "")

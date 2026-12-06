@@ -93,6 +93,7 @@ EN: dict[str, str] = {
         "Telemetry present; gaps are pauses (a photo being sent)"
     ),
     "полный": "complete",
+    "повреждён": "damaged",
     "приём…": "receiving…",
     "пустой": "empty",
     "без данных": "no data",
@@ -120,6 +121,7 @@ EN: dict[str, str] = {
     "нет данных": "no data",
     "по записи PHOTO в ТМИ": "from the PHOTO telemetry record",
     "из JSON снимка": "from the photo JSON",
+    "из имени файла": "from the file name",
     "время файла, т.е. конец приёма": "file time, i.e. end of reception",
     "в момент снимка": "at the moment of the photo",
     "на {d} раньше снимка": "{d} before the photo",

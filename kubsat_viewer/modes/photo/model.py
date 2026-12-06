@@ -2,8 +2,9 @@
 
 Invariants: row order always equals ``store.photos()``; the model keeps only the id order
 needed to map rows, everything else is read from the store (and the timeline the mode
-derives from it) on demand. The format filter shows one file per photo: files that differ
-only in extension (``photo_2.jpg``, ``photo_2.bin``) are variants of one photo (D-024).
+derives from it) on demand. Files that differ only in extension (``photo_2.jpg``,
+``photo_2.bin``) are variants of one photo (D-024); the format filter hides the files of
+the other paired formats, so one photo is one row (D-030).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from kubsat_viewer.app.images import THUMB_SIZE, ImageLoader
 from kubsat_viewer.core.models import DataKind, Photo
 from kubsat_viewer.core.store import SessionStore, suffix_of, variant_key
 from kubsat_viewer.core.telemetry import PhotoTime, Timeline
+from kubsat_viewer.decoders.jpeg import DAMAGED
 
 PhotoRole = Qt.ItemDataRole.UserRole + 1
 IdRole = Qt.ItemDataRole.UserRole + 2
@@ -41,6 +43,8 @@ def status_text(photo: Photo) -> str:
     receiving = photo.meta.transfer is not None and photo.meta.transfer.in_progress
     if photo.is_complete:
         status = tr("полный")
+    elif any(w.startswith(DAMAGED) for w in photo.warnings):
+        status = tr("повреждён")
     elif receiving:
         # The writer announced a start and no end yet (contract v2): still arriving.
         status = tr("приём…") + (
@@ -181,37 +185,38 @@ class PhotoListModel(QAbstractListModel):
 
 
 class FormatFilterProxy(QSortFilterProxyModel):
-    """One row per photo: the variant in the chosen format, else the first one by name."""
+    """Files of the chosen format, and files of formats that never pair with another one.
+
+    A format pairs when some photo has files in it and in another format (the stand writes
+    ``.jpg`` and ``.bin``): such files are hidden unless their format is chosen, so a photo is
+    listed once and the list really switches. A ``.vc0706`` dump that has no twin stays.
+    """
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._format: str | None = None
-        self._shown: set[str] | None = None  # ids to show; None = everything
+        self._paired: frozenset[str] = frozenset()
 
     @property
     def format(self) -> str | None:
         return self._format
 
     def update(self, ids: list[str], fmt: str | None) -> None:
-        """Recompute which variant each photo shows; cheap when nothing changed."""
-        groups: dict[str, list[str]] = {}
+        """Recompute the paired formats; cheap when nothing changed."""
+        groups: dict[str, set[str]] = {}
         for item_id in ids:
-            groups.setdefault(variant_key(item_id), []).append(item_id)
-        shown: set[str] = set()
-        for variants in groups.values():
-            chosen = [v for v in variants if suffix_of(v) == fmt]
-            shown.add(chosen[0] if chosen else min(variants))
-        new = None if len(shown) == len(ids) else shown
-        if (new, fmt) != (self._shown, self._format):
+            groups.setdefault(variant_key(item_id), set()).add(suffix_of(item_id))
+        paired = frozenset(f for formats in groups.values() if len(formats) > 1 for f in formats)
+        if (paired, fmt) != (self._paired, self._format):
             self.beginFilterChange()
-            self._shown, self._format = new, fmt
+            self._paired, self._format = paired, fmt
             self.endFilterChange()
 
     def shows(self, item_id: str) -> bool:
-        return self._shown is None or item_id in self._shown
+        suffix = suffix_of(item_id)
+        return self._format is None or suffix == self._format or suffix not in self._paired
 
     def filterAcceptsRow(self, source_row: int, source_parent: _Index) -> bool:
-        if self._shown is None:
-            return True
         model = self.sourceModel()
-        return model.data(model.index(source_row, 0, source_parent), IdRole) in self._shown
+        item_id = model.data(model.index(source_row, 0, source_parent), IdRole)
+        return isinstance(item_id, str) and self.shows(item_id)

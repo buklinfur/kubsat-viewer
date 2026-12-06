@@ -1,9 +1,10 @@
 """Session summary ("how much was captured") and CSV export of photos with telemetry.
 
-Invariants: pure functions of the given photos and timeline; the input order is preserved
-in the export. The export carries, for every telemetry type of the timeline, the record
-nearest to the photo, its offset and its ``data`` as JSON exactly as received, so the CSV
-shows the same telemetry as the photo panel. An unknown value is an empty cell, never zero.
+Invariants: pure functions of the given photos and timeline; the summary counts photos, not
+files (D-030); the input order is preserved in the export. The export carries, for every
+telemetry type of the timeline, the record nearest to the photo, its offset and its ``data``
+as JSON exactly as received, so the CSV shows the same telemetry as the photo panel. An
+unknown value is an empty cell, never zero.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kubsat_viewer.core.models import Photo
+from kubsat_viewer.core.store import variant_key
 from kubsat_viewer.core.telemetry import Timeline
 
 
@@ -26,9 +28,14 @@ class Summary:
 
 
 def summarize(photos: Iterable[Photo]) -> Summary:
-    photos = list(photos)
-    complete = sum(p.is_complete for p in photos)
-    return Summary(total=len(photos), complete=complete, partial=len(photos) - complete)
+    """Counts photos, not files: variants (photo_2.jpg, photo_2.bin) are one photo, complete
+    when any of its files is."""
+    whole: dict[str, bool] = {}
+    for p in photos:
+        key = variant_key(p.id)
+        whole[key] = whole.get(key, False) or p.is_complete
+    complete = sum(whole.values())
+    return Summary(total=len(whole), complete=complete, partial=len(whole) - complete)
 
 
 PHOTO_COLUMNS = ("id", "time", "time_source", "completeness", "is_complete", "warnings")

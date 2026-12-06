@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from kubsat_viewer import __version__
 from kubsat_viewer.app.images import FULL
 from kubsat_viewer.core.events import ItemAdded, ItemUpdated
 from kubsat_viewer.core.models import DataKind, Photo, TransferInfo
+from kubsat_viewer.decoders.jpeg import DAMAGED
 from kubsat_viewer.sources import folder as folder_module
 from kubsat_viewer.modes.photo import PhotoMode
 from kubsat_viewer.modes.photo.model import IdRole, status_text
@@ -58,9 +60,10 @@ def test_about_shows_the_package_version(window: MainWindow) -> None:
 def test_sample_session_loads(qtbot: QtBot, window: MainWindow, sample_session: Path) -> None:
     mode = load(qtbot, window, sample_session)
     assert mode.model.rowCount() == 15
-    qtbot.waitUntil(lambda: "Снимков: 15" in mode.summary_panel.label.text())
+    # img_0001.jpg and img_0001.bin are one photo (D-030)
+    qtbot.waitUntil(lambda: "Снимков: 14" in mode.summary_panel.label.text())
     assert "частичных: 2" in mode.summary_panel.label.text()
-    qtbot.waitUntil(lambda: window.count_label.text() == "Снимков: 15")
+    qtbot.waitUntil(lambda: window.count_label.text() == "Снимков: 14")
     assert "готово" in window.source_label.text()
     assert window.settings.last_folder == sample_session
 
@@ -144,11 +147,11 @@ def test_format_switch_shows_the_other_file_of_the_same_photo(
     window.show()
     qtbot.waitUntil(lambda: mode.format_combo.currentText() == ".jpg")
     assert mode.format_combo.isVisible()
-    assert mode.proxy.rowCount() == 14  # img_0001.bin hidden behind img_0001.jpg
+    assert mode.proxy.rowCount() == 14  # every file but img_0001.bin
     assert mode.select("img_0001.jpg")
     mode.format_combo.setCurrentText(".bin")
     assert mode.current_photo is not None and mode.current_photo.id == "img_0001.bin"
-    assert mode.proxy.rowCount() == 14  # the others have no .bin: they stay
+    assert mode.proxy.rowCount() == 4  # .jpg files are gone, the .vc0706 dumps stay (D-030)
     mode.format_combo.setCurrentText(".jpg")
     assert mode.current_photo is not None and mode.current_photo.id == "img_0001.jpg"
 
@@ -336,3 +339,30 @@ def test_long_telemetry_values_open_as_subtrees(
         if tmi_8.child(j).text(0) == "dsg_sun_vector"
     )
     assert dsg.isExpanded()
+
+
+def test_stand_pairs_switch_whole_list_and_count_once(
+    qtbot: QtBot, window: MainWindow, tmp_path: Path
+) -> None:
+    jpeg = make_jpeg(1)
+    for name in ("photo_4005518530", "photo_4005518723"):
+        (tmp_path / f"{name}.jpg").write_bytes(jpeg)
+        (tmp_path / f"{name}.bin").write_bytes(jpeg)
+    (tmp_path / "photo_4005518900.jpg").write_bytes(jpeg)  # its .bin was not saved
+    mode = load(qtbot, window, tmp_path)
+    window.show()
+    qtbot.waitUntil(lambda: mode.format_combo.currentText() == ".jpg")
+
+    def shown() -> list[str]:
+        return [mode.proxy.index(r, 0).data(IdRole) for r in range(mode.proxy.rowCount())]
+
+    assert [i[-4:] for i in shown()] == [".jpg"] * 3
+    mode.format_combo.setCurrentText(".bin")
+    assert shown() == ["photo_4005518530.bin", "photo_4005518723.bin"]
+    assert "Снимков: 3" in mode.summary_panel.label.text()
+    qtbot.waitUntil(lambda: window.count_label.text() == "Снимков: 3")
+
+
+def test_status_text_of_damaged_frame() -> None:
+    damaged = make_photo("a.jpg", complete=False, warnings=(f"{DAMAGED}: restart markers",))
+    assert status_text(replace(damaged, completeness=None)) == "повреждён · ⚠ 1"

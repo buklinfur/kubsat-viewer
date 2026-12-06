@@ -6,7 +6,8 @@ Invariants:
 - Listeners receive the *normalized* event: adding an existing id is reported as
   ``ItemUpdated``, updating an unknown id as ``ItemAdded``, removing an unknown id is
   silently ignored. So listeners can trust the event to match the store.
-- ``items(kind)`` is ordered by the photo's ``taken_at`` (missing last, logs have none),
+- ``items(kind)`` is ordered by the photo's ``taken_at``, else the time in its file name
+  (missing last, logs have none),
   then by id with numbers compared as numbers (photo_2 before photo_10).
 """
 
@@ -19,6 +20,7 @@ from datetime import datetime
 
 from kubsat_viewer.core.events import Event, Item, ItemAdded, ItemRemoved, ItemUpdated, SourceError
 from kubsat_viewer.core.models import DataKind, Photo, TelemetryLog
+from kubsat_viewer.core.telemetry import name_time
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +46,9 @@ def suffix_of(item_id: str) -> str:
 
 
 def sort_key(item: Item) -> tuple[bool, float, tuple[str | int, ...]]:
-    taken: datetime | None = item.meta.taken_at if isinstance(item, Photo) else None
+    taken: datetime | None = None
+    if isinstance(item, Photo):
+        taken = item.meta.taken_at or name_time(item.id)
     return (taken is None, taken.timestamp() if taken is not None else 0.0, natural_key(item.id))
 
 

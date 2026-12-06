@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 _TIME_SOURCES = {
     "tmi": "по записи PHOTO в ТМИ",
     "meta": "из JSON снимка",
+    "name": "из имени файла",
     "file": "время файла, т.е. конец приёма",
 }
 

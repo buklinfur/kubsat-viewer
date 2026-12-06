@@ -7,12 +7,14 @@ import pytest
 from kubsat_viewer.core.models import PhotoMeta, TransferInfo
 from kubsat_viewer.decoders import registry
 from kubsat_viewer.decoders.jpeg import (
+    DAMAGED,
     EMPTY,
     HEADER_ONLY,
     NO_EOI,
     NO_SOI,
     JpegDecoder,
     assess_completeness,
+    restart_problem,
 )
 from tests.vc0706.conftest import make_jpeg
 
@@ -108,3 +110,45 @@ def test_header_only_has_no_image_data() -> None:
 def test_bin_files_are_plain_jpeg() -> None:
     assert registry.find(Path("photo_6.bin"), b"") is not None
     assert registry.find(Path("photo_6.bin"), b"").name == "jpeg"  # type: ignore[union-attr]
+
+
+# --- data lost inside a file with both markers -------------------------------------------
+
+
+def _with_restarts() -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.effect_noise((160, 120), 40).convert("RGB").save(
+        buffer, "JPEG", quality=90, restart_marker_rows=1
+    )
+    return buffer.getvalue()
+
+
+def test_restart_markers_in_order_are_whole() -> None:
+    raw = _with_restarts()
+    assert restart_problem(raw) is None and restart_problem(make_jpeg()) is None
+    assert JpegDecoder().decode(raw, PhotoMeta()).is_complete
+
+
+def test_lost_piece_between_restart_markers_is_damage() -> None:
+    raw = _with_restarts()
+    first = raw.index(b"\xff\xd1")
+    lost = raw[:first] + raw[raw.index(b"\xff\xd3", first) :]  # two intervals gone
+    decoded = JpegDecoder().decode(lost, PhotoMeta())
+    assert (decoded.is_complete, decoded.completeness) == (False, None)
+    assert decoded.warnings == (f"{DAMAGED}: restart markers out of order",)
+
+    swapped = raw.replace(b"\xff\xd2", b"\xff\xd5", 1)
+    assert restart_problem(swapped) == f"{DAMAGED}: restart markers out of order"
+    cut_tail = raw[: raw.index(b"\xff\xd6")] + b"\xff\xd9"  # the last intervals are gone
+    assert restart_problem(cut_tail) == f"{DAMAGED}: 6 restart markers instead of 7"
+
+
+def test_damage_does_not_override_transfer() -> None:
+    raw = _with_restarts().replace(b"\xff\xd2", b"\xff\xd5", 1)
+    meta = PhotoMeta(transfer=TransferInfo(len(raw), len(raw)))
+    decoded = JpegDecoder().decode(raw, meta)
+    assert decoded.is_complete and decoded.warnings == (f"{DAMAGED}: restart markers out of order",)

@@ -16,6 +16,7 @@ from __future__ import annotations
 import bisect
 import json
 import math
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,9 @@ EPOCH = datetime(1900, 1, 1, tzinfo=timezone.utc)
 PHOTO_TYPE = "PHOTO"
 # The stand sends a record every 3-4 s; a longer silence is a pause (a photo being sent).
 COVERAGE_GAP_S = 30.0
+# The stand names a photo after the moment of the shot, in telemetry seconds: photo_4005518530.
+_NAME_STAMP = re.compile(r"(?<!\d)(\d{10})(?!\d)")
+_NAME_YEARS = range(2000, 2100)  # a 10-digit number outside this is not a time
 
 
 def _freeze(value: object) -> object:
@@ -79,6 +83,15 @@ def parse_log(raw: bytes) -> tuple[tuple[TelemetryRecord, ...], tuple[str, ...]]
     return tuple(records), tuple(warnings)
 
 
+def name_time(name: str) -> datetime | None:
+    """Time of the shot from a file name with 10 digits of seconds since 1900 (UTC), if any."""
+    found = _NAME_STAMP.findall(name.replace("\\", "/").rsplit("/", 1)[-1])
+    if len(found) != 1:
+        return None
+    time = EPOCH + timedelta(seconds=int(found[0]))
+    return time if time.year in _NAME_YEARS else None
+
+
 def leaves(value: object, path: str = "") -> Iterator[tuple[str, float]]:
     """Numbers inside ``value`` with their paths: ``gyro[0]``, ``dsg_gyro[1][2]``, ``a.b``."""
     if isinstance(value, bool):
@@ -108,7 +121,7 @@ class Nearest:
 @dataclass(frozen=True)
 class PhotoTime:
     time: datetime
-    source: str  # "tmi" (PHOTO record), "meta" (taken_at of the photo JSON) or "file"
+    source: str  # "tmi" (PHOTO record), "meta" (photo JSON), "name" (file name) or "file"
 
     @property
     def approximate(self) -> bool:
@@ -177,13 +190,16 @@ class Timeline:
         return runs
 
     def photo_time(self, photo: Photo) -> PhotoTime | None:
-        """When the photo was taken: ``PHOTO`` record, else its JSON, else its file time."""
+        """When the photo was taken: ``PHOTO`` record, its JSON, its file name, its file time."""
         name = photo.path.name.lower()
         for key in (name, name.rsplit(".", 1)[0]):
             if key in self._photos:
                 return PhotoTime(self._photos[key], "tmi")
         if photo.meta.taken_at is not None:
             return PhotoTime(photo.meta.taken_at, "meta")
+        from_name = name_time(photo.id)
+        if from_name is not None:
+            return PhotoTime(from_name, "name")
         if photo.file_time is not None:
             return PhotoTime(photo.file_time, "file")
         return None

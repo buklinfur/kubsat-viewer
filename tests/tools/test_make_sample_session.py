@@ -56,7 +56,7 @@ def test_sample_session_covers_contract_cases(tmp_path: Path) -> None:
     assert cut.meta.transfer is not None and cut.meta.transfer.in_progress
 
     summary = summarize(store.photos())
-    assert (summary.total, summary.partial) == (15, 2)
+    assert (summary.total, summary.partial) == (14, 2)  # the .bin twin is the same photo
 
     timeline = Timeline(store.telemetry_logs())
     assert timeline.types == ("TMI_11", "TMI_8")

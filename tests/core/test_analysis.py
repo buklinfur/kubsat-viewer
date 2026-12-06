@@ -16,6 +16,13 @@ def test_summary() -> None:
     assert (s.total, s.complete, s.partial) == (3, 2, 1)
 
 
+def test_summary_counts_a_photo_saved_in_two_formats_once() -> None:
+    files = [photo("p_1.jpg"), photo("p_1.bin"), photo("p_2.bin", complete=False)]
+    files += [photo("p_3.jpg", complete=False), photo("p_3.bin")]  # one whole file is enough
+    s = summarize(files)
+    assert (s.total, s.complete, s.partial) == (3, 2, 1)
+
+
 def test_export_without_telemetry(tmp_path: Path) -> None:
     out = tmp_path / "s.csv"
     photos = [photo("a.jpg", file_time=T0), photo("b.jpg", complete=False, warnings=("x",))]

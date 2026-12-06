@@ -5,6 +5,7 @@ from datetime import timedelta
 from kubsat_viewer.core.events import Event, ItemAdded, ItemRemoved, ItemUpdated, SourceError
 from kubsat_viewer.core.models import DataKind
 from kubsat_viewer.core.store import SessionStore
+from kubsat_viewer.core.telemetry import EPOCH
 from tests.factories import T0, photo
 
 
@@ -164,4 +165,21 @@ def test_numbers_in_names_sort_as_numbers() -> None:
         "photo_2.bin",
         "photo_10.jpg",
         "photos/photo_3.jpg",
+    ]
+
+
+def test_time_in_the_name_orders_photos_without_json() -> None:
+    store = SessionStore()
+    for p in [
+        photo("photo_4005518723.jpg"),
+        photo("photo_4005518530.jpg"),
+        photo("x.jpg", taken_at=EPOCH + timedelta(seconds=4005518600)),
+        photo("a.jpg"),
+    ]:
+        store.apply(ItemAdded(p))
+    assert [p.id for p in store.photos()] == [
+        "photo_4005518530.jpg",
+        "x.jpg",
+        "photo_4005518723.jpg",
+        "a.jpg",
     ]
